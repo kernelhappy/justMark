@@ -12,14 +12,14 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     thread::sleep,
     time::{Duration, Instant},
 };
 use tauri::{
-    ipc::{InvokeBody, Request, Response}, menu::{Menu, MenuItem}, tray::TrayIconBuilder, AppHandle, Manager, PhysicalPosition, PhysicalSize,
+    ipc::{InvokeBody, Request, Response}, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, AppHandle, Manager, PhysicalPosition, PhysicalSize,
     RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -36,6 +36,9 @@ struct Shot {
     used: usize,
     /// The clipboard's sequence number when the window last lost focus (see `clip`).
     left: u32,
+    /// A clipboard image (see `clipboard_image`): its sequence number and bytes, served in place of the file, and `path`
+    /// is only its name.
+    clip: Option<(u32, Vec<u8>)>,
 }
 
 /// Window label -> its Shot. Only editors are here, so the settings window never counts toward Max windows.
@@ -137,7 +140,7 @@ fn place(open: &HashMap<String, Shot>, reuse: bool, max: usize) -> Place {
 
 #[test]
 fn place_reuses_the_last_used_clean_editor_and_closes_the_oldest_clean_one() {
-    let shot = |opened, used, dirty| Shot { path: PathBuf::new(), t0: Instant::now(), from_watcher: false, dirty, opened, used, left: 0 };
+    let shot = |opened, used, dirty| Shot { path: PathBuf::new(), t0: Instant::now(), from_watcher: false, dirty, opened, used, left: 0, clip: None };
     let open = |v: Vec<(&str, Shot)>| v.into_iter().map(|(l, s)| (l.to_string(), s)).collect::<HashMap<_, _>>();
     let three = || open(vec![("a", shot(1, 4, true)), ("b", shot(2, 5, false)), ("c", shot(3, 7, false))]);
     assert_eq!(place(&three(), true, 5), Place::Replace("c".into())); // c was focused last
@@ -151,8 +154,8 @@ fn place_reuses_the_last_used_clean_editor_and_closes_the_oldest_clean_one() {
     assert_eq!(place(&all_dirty, true, 2), Place::New(vec!["b".into()])); // never focused: no reuse; oldest goes anyway
 }
 
-/// `reuse`: whether this snip may go into an existing editor (watcher and hotkey yes, per the setting; Open with never).
-fn open(app: &AppHandle, path: PathBuf, t0: Instant, from_watcher: bool, reuse: bool) {
+/// `reuse`: whether this snip may go into an existing editor (watcher, hotkey and clipboard yes, per the setting; Open with never).
+fn open(app: &AppHandle, path: PathBuf, t0: Instant, from_watcher: bool, reuse: bool, clip: Option<(u32, Vec<u8>)>) {
     let label = format!("shot{}", seq());
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     // The page reads its name from the hash, as JustSave's editor read its capture id.
@@ -171,7 +174,7 @@ fn open(app: &AppHandle, path: PathBuf, t0: Instant, from_watcher: bool, reuse: 
     let close = match place(&map, reuse, max) {
         Place::Replace(l) => {
             let s = map.get_mut(&l).expect("place picks an open editor");
-            (s.path, s.t0, s.from_watcher, s.dirty) = (path, t0, from_watcher, false);
+            (s.path, s.t0, s.from_watcher, s.dirty, s.clip) = (path, t0, from_watcher, false, clip);
             drop(map);
             // ponytail: a stroke started between place() and this reload is lost; the user is in the snip overlay then.
             if let Some(w) = app.get_webview_window(&l) {
@@ -187,7 +190,7 @@ fn open(app: &AppHandle, path: PathBuf, t0: Instant, from_watcher: bool, reuse: 
     for l in &close {
         map.remove(l);
     }
-    map.insert(label.clone(), Shot { path, t0, from_watcher, dirty: false, opened: seq(), used: 0, left: 0 });
+    map.insert(label.clone(), Shot { path, t0, from_watcher, dirty: false, opened: seq(), used: 0, left: 0, clip });
     drop(map);
     // Silently, unsaved work or not (the user's call): Max windows bounds memory on bursts.
     for l in close {
@@ -230,7 +233,7 @@ fn without_shot_on_error<W, E>(shots: &Shots, label: &str, build: impl FnOnce() 
 fn a_failed_window_build_leaves_no_shot() {
     let shots = Shots::default();
     for l in ["a", "b"] {
-        shots.0.lock().unwrap().insert(l.into(), Shot { path: PathBuf::new(), t0: Instant::now(), from_watcher: false, dirty: false, opened: 0, used: 0, left: 0 });
+        shots.0.lock().unwrap().insert(l.into(), Shot { path: PathBuf::new(), t0: Instant::now(), from_watcher: false, dirty: false, opened: 0, used: 0, left: 0, clip: None });
     }
     assert!(without_shot_on_error(&shots, "a", || Err::<(), _>(())).is_err());
     assert!(without_shot_on_error(&shots, "b", || Ok::<_, ()>(())).is_ok());
@@ -294,7 +297,11 @@ fn clip(w: WebviewWindow, shots: State<Shots>, req: Request<'_>) -> Result<bool,
 /// Off the main thread (see `blocking`): it can wait for the file, which the window started loading alongside.
 #[tauri::command]
 async fn shot(w: WebviewWindow, shots: State<'_, Shots>) -> Result<Response, String> {
-    let (path, from_watcher) = shots.0.lock().unwrap().get(w.label()).map(|s| (s.path.clone(), s.from_watcher)).ok_or("no image for this window")?;
+    let (path, from_watcher, clip) =
+        shots.0.lock().unwrap().get(w.label()).map(|s| (s.path.clone(), s.from_watcher, s.clip.as_ref().map(|c| c.1.clone()))).ok_or("no image for this window")?;
+    if let Some(bytes) = clip {
+        return Ok(Response::new(bytes));
+    }
     blocking(move || load(&path, from_watcher)).await?.map(Response::new).map_err(|e| e.to_string())
 }
 
@@ -609,7 +616,7 @@ fn settings_fill_missing_fields_with_defaults() {
     assert!(!s.auto_open && s.new_window && s.max_windows == 5 && s.hotkey == "Shift+Alt+KeyS" && s.context_menu);
 }
 
-/// Registers the Open latest snip hotkey in place of the old one. False when it can't be had (another app holds it,
+/// Registers the Open latest image hotkey in place of the old one. False when it can't be had (another app holds it,
 /// or it doesn't parse); the settings window then says "taken".
 fn set_hotkey(app: &AppHandle, keys: &str) -> bool {
     let gs = app.global_shortcut();
@@ -621,7 +628,7 @@ fn hotkey_held(app: &AppHandle, keys: &str) -> bool {
     keys.is_empty() || keys.parse::<Shortcut>().is_ok_and(|k| app.global_shortcut().is_registered(k))
 }
 
-/// The newest image in the folder (what Open latest snip opens), by when it was created: a copy keeps its source's
+/// The newest image in the folder (what Open latest image opens, clipboard aside), by when it was created: a copy keeps its source's
 /// modified time, and a Save over an old snip shouldn't make it the latest.
 fn latest(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten()
@@ -643,17 +650,122 @@ fn latest_is_the_newest_image() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// Open latest snip: an editor that already has it comes to the front; otherwise it opens as a new snip would.
+/// Open latest image (the hotkey, a tray left-click): the clipboard's image when the clipboard changed since the last
+/// snip arrived (a copy in Word, a photo viewer, an editor's Copy), otherwise the latest snip. An editor that already has
+/// it comes to the front; otherwise it opens as a new snip would.
 fn open_latest(app: &AppHandle) {
-    let Some(p) = screenshots().as_deref().and_then(latest) else { return };
-    let have = app.state::<Shots>().0.lock().unwrap().iter().find(|(_, s)| s.path == p).map(|(l, _)| l.clone());
-    match have.and_then(|l| app.get_webview_window(&l)) {
-        Some(w) => {
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
-        None => open(app, p, Instant::now(), true, true),
+    // SAFETY: takes nothing, reads a counter.
+    if unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() } != SNIP_CLIP.load(Ordering::Relaxed) && open_clipboard(app) {
+        return;
     }
+    let Some(p) = screenshots().as_deref().and_then(latest) else { return };
+    let have = app.state::<Shots>().0.lock().unwrap().iter().find(|(_, s)| s.clip.is_none() && s.path == p).map(|(l, _)| l.clone());
+    if !front(app, have) {
+        open(app, p, Instant::now(), true, true, None);
+    }
+}
+
+/// Brings the editor `label` to the front. False when there is no such window.
+fn front(app: &AppHandle, label: Option<String>) -> bool {
+    let Some(w) = label.and_then(|l| app.get_webview_window(&l)) else { return false };
+    let _ = w.unminimize();
+    let _ = w.set_focus();
+    true
+}
+
+/// The clipboard's sequence number when the last snip arrived: Snipping Tool copies before it saves, so this includes the snip.
+static SNIP_CLIP: AtomicU32 = AtomicU32::new(0);
+
+/// Mark up clipboard: the clipboard's image in an editor (the one that has it already, else as a snip would open).
+/// False when the clipboard has no image.
+fn open_clipboard(app: &AppHandle) -> bool {
+    // SAFETY: takes nothing, reads a counter.
+    let now = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    let have = app.state::<Shots>().0.lock().unwrap().iter().find(|(_, s)| s.clip.as_ref().is_some_and(|c| c.0 == now)).map(|(l, _)| l.clone());
+    if front(app, have) {
+        return true;
+    }
+    let Some(clip) = clipboard_image() else { return false };
+    // SAFETY: fills the struct it is given.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    let name = format!("Clipboard {:02}.{:02}.{:02}", t.wHour, t.wMinute, t.wSecond);
+    open(app, name.into(), Instant::now(), false, true, Some(clip));
+    true
+}
+
+/// The clipboard's image as bytes the page can load, with the clipboard's sequence number: the registered PNG format if
+/// there is one (keeps transparency; browsers, Office, Snipping Tool put it there), otherwise CF_DIB as a .bmp (Windows
+/// makes a CF_DIB from any bitmap). None when the clipboard has neither, e.g. a Word shape copied only as a metafile.
+fn clipboard_image() -> Option<(u32, Vec<u8>)> {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    const CF_DIB: u32 = 8;
+    // SAFETY: plain Win32 clipboard calls; the data is copied out under GlobalLock, within GlobalSize.
+    unsafe {
+        // Another app can hold the clipboard for a moment.
+        if !(0..20).any(|_| OpenClipboard(std::ptr::null_mut()) != 0 || { sleep(Duration::from_millis(10)); false }) {
+            log!("clipboard busy");
+            return None;
+        }
+        let seq = GetClipboardSequenceNumber();
+        let got = [RegisterClipboardFormatW(windows_sys::w!("PNG")), CF_DIB].into_iter().find_map(|f| {
+            let h = GetClipboardData(f);
+            let p = GlobalLock(h);
+            if p.is_null() {
+                return None;
+            }
+            let data = std::slice::from_raw_parts(p.cast::<u8>(), GlobalSize(h)).to_vec();
+            GlobalUnlock(h);
+            Some((f, data))
+        });
+        CloseClipboard();
+        let (f, data) = got?;
+        Some((seq, if f == CF_DIB { bmp(&data)? } else { data }))
+    }
+}
+
+/// A CF_DIB (BITMAPINFOHEADER or later, color masks, palette, pixels) as a .bmp file: the 14-byte file header in front,
+/// whose offset to the pixels has to skip what sits between.
+fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    let u32_at = |i: usize| Some(u32::from_le_bytes(dib.get(i..i + 4)?.try_into().ok()?) as usize);
+    let (size, bits, compression, used) = (u32_at(0)?, u32_at(12)? >> 16, u32_at(16)?, u32_at(32)?);
+    // BI_BITFIELDS / BI_ALPHABITFIELDS masks follow a plain BITMAPINFOHEADER; later headers have them inside.
+    let masks = if size == 40 { [0, 0, 0, 12, 0, 0, 16].get(compression).copied().unwrap_or(0) } else { 0 };
+    let palette = 4 * if used > 0 { used } else if bits <= 8 { 1 << bits } else { 0 };
+    let offset = 14 + size + masks + palette;
+    if offset > 14 + dib.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(14 + dib.len());
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(offset as u32).to_le_bytes());
+    out.extend_from_slice(dib);
+    Some(out)
+}
+
+#[test]
+fn bmp_header_points_past_masks_and_palette() {
+    let dib = |bits: u16, compression: u32, used: u32, extra: usize| {
+        let mut d = vec![0u8; 40 + extra];
+        d[0] = 40;
+        d[14..16].copy_from_slice(&bits.to_le_bytes());
+        d[16..20].copy_from_slice(&compression.to_le_bytes());
+        d[32..36].copy_from_slice(&used.to_le_bytes());
+        d
+    };
+    let offset = |b: Vec<u8>| u32::from_le_bytes(b[10..14].try_into().unwrap());
+    assert_eq!(offset(bmp(&dib(32, 0, 0, 16)).unwrap()), 54); // BI_RGB
+    assert_eq!(offset(bmp(&dib(32, 3, 0, 16)).unwrap()), 54 + 12); // BI_BITFIELDS
+    assert_eq!(offset(bmp(&dib(8, 0, 0, 1024)).unwrap()), 54 + 1024); // full 256-color palette
+    assert_eq!(offset(bmp(&dib(8, 0, 16, 64)).unwrap()), 54 + 64);
+    let b = bmp(&dib(24, 0, 0, 3)).unwrap();
+    assert!(b.starts_with(b"BM") && u32::from_le_bytes(b[2..6].try_into().unwrap()) as usize == b.len());
+    assert!(bmp(&[0; 10]).is_none());
 }
 
 fn screenshots() -> Option<PathBuf> {
@@ -776,7 +888,7 @@ fn main() {
         // A second launch (e.g. "Open with") hands its files to the running tray instance.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             for a in argv.into_iter().skip(1) {
-                open(app, from_cwd(&cwd, a), Instant::now(), false, false);
+                open(app, from_cwd(&cwd, a), Instant::now(), false, false, None);
             }
         }))
         .plugin(
@@ -824,7 +936,7 @@ fn main() {
             }
             app.manage(Config(Mutex::new(s), file));
             for a in std::env::args_os().skip(1) {
-                open(&h, a.into(), Instant::now(), false, false);
+                open(&h, a.into(), Instant::now(), false, false, None);
             }
             // Start at login is an HKCU Run entry for this exe, off until ticked in Settings.
             // An entry left by another copy (moved exe) still reads as enabled, so re-point it here.
@@ -833,24 +945,36 @@ fn main() {
                 let _ = a.enable();
             }
             app.manage(a);
+            let clipboard = MenuItem::with_id(app, "clipboard", "Mark up clipboard", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit justMark", true, None::<&str>)?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("justMark")
-                .menu(&Menu::with_items(app, &[&settings, &quit])?)
+                .menu(&Menu::with_items(app, &[&clipboard, &settings, &quit])?)
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id().as_ref() {
                     "quit" => app.exit(0),
                     "settings" => open_settings(app),
+                    // SAFETY: plays a sound, takes no pointers.
+                    "clipboard" if !open_clipboard(app) => drop(unsafe { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(u32::MAX) }),
                     _ => {}
+                })
+                // Left-click does what the hotkey does; the menu is on right-click.
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        open_latest(tray.app_handle());
+                    }
                 })
                 .build(app)?;
 
             // Snipping Tool's auto-save lands here. Only creations count (see `save` for why that matters).
             // Not being able to watch it must not cost the tray and Open with.
             let on_image = move |p| {
+                // SAFETY: takes nothing, reads a counter.
+                SNIP_CLIP.store(unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }, Ordering::Relaxed);
                 if h.state::<Config>().0.lock().unwrap().auto_open {
-                    open(&h, p, Instant::now(), true, true);
+                    open(&h, p, Instant::now(), true, true, None);
                 }
             };
             if let Err(e) = watch_images(screenshots, Duration::from_secs(1), on_image) {

@@ -25,7 +25,15 @@ when changing anything structural (see Budgets).
   center it there and show it.
 - **Open with / second launch**: argv files go to the running instance (single-instance plugin) and open
   like a snip. The NSIS bundle registers png/jpg/jpeg as "Editor" associations.
-- **Tray**: "Settings…" (see Settings) and "Quit". Closing the last window never exits the process; only Quit does.
+- **Tray**: right-click menu "Mark up clipboard", "Settings…" (see Settings) and "Quit". Left-click = the Open latest
+  image hotkey. Closing the last window never exits the process; only Quit does.
+- **Clipboard images** (built 2026-10-29): mark up an image copied in another app (Word, a photo viewer) without
+  snipping or saving it. Rust reads the registered `PNG` format if present, else `CF_DIB` with a BMP file header put in
+  front (the page decodes it like a JPEG); the bytes stay in memory (no temp file), and the window is named
+  `Clipboard HH.MM.SS` (also Save's suggested name). "Mark up clipboard" always opens the clipboard; nothing usable
+  (e.g. a Word shape copied only as EMF) = a beep. An editor already holding that clipboard image (same clipboard
+  sequence number) comes to the front instead. Otherwise it opens like a snip (New snip opens a new window, Max windows).
+  Explorer file copies (`CF_HDROP`) and EMF are not read: the right-click verb covers files.
 - **Save dialog errors look like Cancel** (known limit, accepted 2026-10-13): `rfd` maps a COM/dialog error to
   `None`. Fixing it means our own IFileDialog code; not worth it for a rare failure.
 
@@ -40,7 +48,7 @@ window-opening rules apply before any page exists); a missing file or field mean
 | Setting | Default | Behavior |
 |---|---|---|
 | Auto open on snip | on | Off: snips only land in the folder. |
-| Open latest snip hotkey | Shift+Alt+S | Global hotkey (Tauri global-shortcut plugin) opens the most recent snip (newest image in the Screenshots folder by creation time), whatever Auto open is set to. If it's already open, its window comes to the front instead. Otherwise it follows New snip opens a new window, like a snip. Recorded in the window (a modifier is required, bare F-keys aside), can be cleared to none or reset to the default; the window shows "taken" when registration fails. PrtScn is left to Windows (never offered). Stored as global-hotkey syntax with DOM key codes (`Shift+Alt+KeyS`). |
+| Open latest image hotkey | Shift+Alt+S | Global hotkey (Tauri global-shortcut plugin; a tray left-click does the same) opens the clipboard's image when the clipboard changed since the last snip arrived (its sequence number is recorded then; Snipping Tool copies before it saves, so the snip itself doesn't count; at startup any image on the clipboard counts; our own Copy/Auto copy count too, accepted), else the most recent snip (newest image in the Screenshots folder by creation time), whatever Auto open is set to. If it's already open, its window comes to the front instead. Otherwise it follows New snip opens a new window, like a snip. Recorded in the window (a modifier is required, bare F-keys aside), can be cleared to none or reset to the default; the window shows "taken" when registration fails. PrtScn is left to Windows (never offered). Stored as global-hotkey syntax with DOM key codes (`Shift+Alt+KeyS`). |
 | New snip opens a new window | on | Off: the snip replaces the image in the last-focused editor if it has no unsaved work; otherwise a new window opens. The replaced editor keeps its size and position, and the new image is fit to it (the page reloads: undo history starts over). Open with always gets a new window. |
 | Max windows | 5 | Opening one more closes the oldest-**opened** window **without** unsaved work; if every window has unsaved work, the oldest closes anyway, silently (user's call: bounds memory on bursts, e.g. bulk copies or OneDrive sync-down). Counts every editor, however it was opened. |
 | Auto copy on focus loss | off | When an editor loses focus and has unsaved work, it copies the marked-up PNG (same as Copy, so Esc then closes without asking; but it still counts as unsaved work for Max windows and replace-in-place, since taking a snip is itself a focus loss). Not for focus lost to its own Save/Print dialog or close confirm. |
@@ -73,7 +81,7 @@ smaller image encoded first), Rust writes nothing and the markup stays unsaved: 
   Each snip creates a WebView2 window; when the last closes, WebView2's processes exit. Option A
   (pre-loaded hidden window, ~100 MB idle, near-instant) is the fallback if B feels laggy.
 - **Rust ↔ page contract** (app commands; no capabilities file needed):
-  - `shot` (async) → raw bytes of this window's image (`Shots` map: window label → path). Waits for the
+  - `shot` (async) → raw bytes of this window's image (`Shots` map: window label → path, or in-memory bytes for a clipboard image). Waits for the
     PNG `IEND` / JPEG `FFD9` end marker first (watcher-created files only; Open with reads at once), so the window starts loading while Snipping Tool is
     still writing.
   - `ready(img, chrome, min)` → size/position/show. `img` = capture in image px; `chrome`, `min` in CSS px
