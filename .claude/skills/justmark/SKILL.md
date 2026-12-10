@@ -180,7 +180,8 @@ Bump `version` in `tauri.conf.json` and `Cargo.toml`, commit, push, run `release
 `RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~` (as `promote.cmd` does; otherwise the exe embeds
 `C:\Users\<name>\.cargo\registry\…` paths) and puts `justmark.exe`, `justMark_X.Y.Z_x64-setup.exe` and
 `justMark_X.Y.Z_x64-portable.zip` (exe + `LICENSE`) in `dist/X.Y.Z/` (gitignored; older versions are kept; `target/`
-is only cargo's cache). Then `gh release create vX.Y.Z dist/X.Y.Z/*-setup.exe dist/X.Y.Z/*-portable.zip`. Both unsigned (README explains SmartScreen and recommends
+is only cargo's cache). The installer's finish page offers "Create desktop shortcut", unticked by default
+(`hooks.nsh`; a silent first install still makes one, Tauri's behavior). Then `gh release create vX.Y.Z dist/X.Y.Z/*-setup.exe dist/X.Y.Z/*-portable.zip`. Both unsigned (README explains SmartScreen and recommends
 building from source). 0.8.0 = first public release (2026-10-18).
 
 ## Non-goals

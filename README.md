@@ -87,12 +87,15 @@ npx tauri build               # → src-tauri/target/release/bundle/nsis/justMar
 npx tauri build --no-bundle   # → src-tauri/target/release/justmark.exe only
 ```
 
-Two double-click scripts (both quit any running justMark first; only one copy can run at a time):
+Three double-click scripts. Only one copy of justMark can run at a time, and a running copy locks its exe, so the first
+two force-quit any running justMark first (open editors close unsaved, as tray Quit does):
 
 - `promote.cmd` builds the installer, installs it silently (updating in place if it's already installed) and starts it.
 - `build-release.cmd` builds just the exe and starts it from `src-tauri/target/release`, for trying changes without
   touching the installed copy. A build under `target` leaves Start at login and the right-click entry pointing at the
   installed copy. Quit it from the tray and start justMark from the Start menu to go back.
+- `release.cmd` builds the files to publish (exe, installer, portable zip) into `dist/<version>/`, keeping older
+  versions. It installs nothing and quits only a dev copy running from `src-tauri/target/release`.
 
 Tests: `node test.mjs` (editor) and `cargo test` in `src-tauri` (Rust side).
 

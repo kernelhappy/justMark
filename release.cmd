@@ -1,7 +1,10 @@
 @echo off
-rem Double-click: build the release files into dist\<version>\ (exe, installer, portable zip). Installs nothing and
-rem leaves any running justMark alone. Older versions' folders are kept; rebuilding a version replaces its files.
+rem Double-click: build the release files into dist\<version>\ (exe, installer, portable zip). Installs nothing; quits only
+rem a dev copy running from target\release. Older versions' folders are kept; rebuilding a version replaces its files.
 cd /d "%~dp0"
+rem A dev copy running from target\release (build-release.cmd starts one) locks the exe cargo has to replace: quit it,
+rem forced and waited for, as the other scripts do. The installed copy keeps running.
+powershell -NoProfile -Command "Get-Process justmark -ErrorAction SilentlyContinue | Where-Object Path -eq \"$PWD\src-tauri\target\release\justmark.exe\" | ForEach-Object { $_.Kill(); $_.WaitForExit(10000) } | Out-Null; exit 0"
 rem Same RUSTFLAGS as promote.cmd and build-release.cmd: keeps the user profile path out of the exe, no full rebuild.
 set RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~
 call npx tauri build
