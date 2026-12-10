@@ -498,6 +498,16 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
     assert(isReload(e), JSON.stringify(e));
   for (const e of [{ key: 'r' }, { key: 'F6' }, { key: 's', ctrlKey: true }, { key: 'p', code: 'KeyR', ctrlKey: true }]) assert(!isReload(e), JSON.stringify(e));
 }
+// editor-ui-r1-1+editor-ui-r2-1: AltGr arrives as Ctrl+Alt; AltGr letters (Polish ś, US-Intl ö ® ü) must type, not run shortcuts.
+{
+  const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8'), edit = {}, log = [];
+  const k = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+    a => log.push(a), () => log.push('finish'), () => false, () => true, () => {}, edit, d => log.push(d), () => {}, { dataset: {} });
+  const prevent = () => log.push('prevented');
+  for (const [key, code] of [['ś', 'KeyS'], ['ö', 'KeyP'], ['®', 'KeyR']]) k({ ctrlKey: true, altKey: true, key, code, target: edit, preventDefault: prevent });
+  for (const [key, code] of [['ż', 'KeyZ'], ['ü', 'KeyY'], ['ć', 'KeyC']]) k({ ctrlKey: true, altKey: true, key, code, target: { tagName: 'BODY' }, preventDefault: prevent });
+  assert.deepStrictEqual(log, [], 'AltGr letters ran Ctrl shortcuts');
+}
 console.log('ok');
 
 // File-association ProgID must be namespaced: NSIS uses `name` as the HKCU\Software\Classes key and uninstall deletes it.
