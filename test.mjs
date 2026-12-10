@@ -513,6 +513,20 @@ console.log('ok');
 // File-association ProgID must be namespaced: NSIS uses `name` as the HKCU\Software\Classes key and uninstall deletes it.
 for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/tauri.conf.json', 'utf8')).bundle.fileAssociations)
   assert.match(a.name, /^JustMark\./, 'fileAssociations name must be namespaced');
+// Tauri's uninstaller deletes the HKCU Run value "justMark" (= our Start-at-login "JustMark") without /UPDATE, as in a
+// GUI upgrade's "Uninstall before installing": the new installer reads it before any page and puts it back after installing.
+{
+  const fs = await import('node:fs');
+  const nsh = fs.readFileSync('./src-tauri/windows/hooks.nsh', 'utf8');
+  const name = fs.readFileSync('./src-tauri/src/main.rs', 'utf8').match(/set_app_name\("([^"]+)"\)/)[1];
+  const fn = nsh.match(/!define MUI_CUSTOMFUNCTION_GUIINIT (\S+)/)?.[1];
+  assert(fn, 'hooks.nsh must hook .onGUIInit');
+  const body = nsh.match(new RegExp(`Function ${fn}\\r?\\n([\\s\\S]*?)FunctionEnd`))?.[1] ?? '';
+  const post = nsh.match(/!macro NSIS_HOOK_POSTINSTALL\r?\n([\s\S]*?)!macroend/)?.[1] ?? '';
+  const run = `HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${name}"`;
+  assert(body.includes(`ReadRegStr $JustMarkRun ${run}`), 'Run entry not saved at GUI init');
+  assert(post.includes(`WriteRegStr ${run} $JustMarkRun`), 'Run entry not restored after install');
+}
 // Zoom pill, Save menu and status toast presses must not blur an open text editor (would delete an empty new text).
 {
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
