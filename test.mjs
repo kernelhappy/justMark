@@ -498,11 +498,35 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
     assert(isReload(e), JSON.stringify(e));
   for (const e of [{ key: 'r' }, { key: 'F6' }, { key: 's', ctrlKey: true }, { key: 'p', code: 'KeyR', ctrlKey: true }]) assert(!isReload(e), JSON.stringify(e));
 }
+// editor-ui-r1-1+editor-ui-r2-1: AltGr arrives as Ctrl+Alt; AltGr letters (Polish ś, US-Intl ö ® ü) must type, not run shortcuts.
+{
+  const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8'), edit = {}, log = [];
+  const k = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+    a => log.push(a), () => log.push('finish'), () => false, () => true, () => {}, edit, d => log.push(d), () => {}, { dataset: {} });
+  const prevent = () => log.push('prevented');
+  for (const [key, code] of [['ś', 'KeyS'], ['ö', 'KeyP'], ['®', 'KeyR']]) k({ ctrlKey: true, altKey: true, key, code, target: edit, preventDefault: prevent });
+  for (const [key, code] of [['ż', 'KeyZ'], ['ü', 'KeyY'], ['ć', 'KeyC']]) k({ ctrlKey: true, altKey: true, key, code, target: { tagName: 'BODY' }, preventDefault: prevent });
+  assert.deepStrictEqual(log, [], 'AltGr letters ran Ctrl shortcuts');
+}
 console.log('ok');
 
 // File-association ProgID must be namespaced: NSIS uses `name` as the HKCU\Software\Classes key and uninstall deletes it.
 for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/tauri.conf.json', 'utf8')).bundle.fileAssociations)
   assert.match(a.name, /^JustMark\./, 'fileAssociations name must be namespaced');
+// Tauri's uninstaller deletes the HKCU Run value "justMark" (= our Start-at-login "JustMark") without /UPDATE, as in a
+// GUI upgrade's "Uninstall before installing": the new installer reads it before any page and puts it back after installing.
+{
+  const fs = await import('node:fs');
+  const nsh = fs.readFileSync('./src-tauri/windows/hooks.nsh', 'utf8');
+  const name = fs.readFileSync('./src-tauri/src/main.rs', 'utf8').match(/set_app_name\("([^"]+)"\)/)[1];
+  const fn = nsh.match(/!define MUI_CUSTOMFUNCTION_GUIINIT (\S+)/)?.[1];
+  assert(fn, 'hooks.nsh must hook .onGUIInit');
+  const body = nsh.match(new RegExp(`Function ${fn}\\r?\\n([\\s\\S]*?)FunctionEnd`))?.[1] ?? '';
+  const post = nsh.match(/!macro NSIS_HOOK_POSTINSTALL\r?\n([\s\S]*?)!macroend/)?.[1] ?? '';
+  const run = `HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${name}"`;
+  assert(body.includes(`ReadRegStr $JustMarkRun ${run}`), 'Run entry not saved at GUI init');
+  assert(post.includes(`WriteRegStr ${run} $JustMarkRun`), 'Run entry not restored after install');
+}
 // Zoom pill, Save menu and status toast presses must not blur an open text editor (would delete an empty new text).
 {
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');

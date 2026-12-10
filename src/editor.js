@@ -713,12 +713,13 @@ stage.onpointercancel = stage.onlostpointercapture = e => {
 onkeydown = e => {
   // Shortcuts follow the letter on Latin layouts (Dvorak too) and the physical key on others, like Chrome's print.
   const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase();
-  if ((e.ctrlKey || e.metaKey) && k === 'p') {
+  const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey; // Windows reports AltGr (Polish ś, US-Intl ö) as Ctrl+Alt: that's typing
+  if (ctrl && k === 'p') {
     e.preventDefault();
     finishEdit();
     return e.repeat || run('print');
   }
-  if ((e.ctrlKey || e.metaKey) && k === 's') { // before the crop/text gates, which would swallow it; run() refuses mid-crop
+  if (ctrl && k === 's') { // before the crop/text gates, which would swallow it; run() refuses mid-crop
     e.preventDefault();
     return e.repeat || run('save'); // a held Ctrl+S would queue a second Save dialog
   }
@@ -738,11 +739,11 @@ onkeydown = e => {
     e.preventDefault?.();
     return e.key === 'Escape' ? cancelPoly() : e.key === 'Enter' ? endPoly() : dropPoint();
   }
-  if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) {
+  if (ctrl && (k === 'z' || k === 'y')) {
     e.preventDefault();
     endPoly(); // a polygon being drawn ends (open) first, as a toolbar Undo does
     go(k === 'y' || e.shiftKey ? 1 : -1);
-  } else if ((e.ctrlKey || e.metaKey) && k === 'c') {
+  } else if (ctrl && k === 'c') {
     e.preventDefault();
     if (!e.repeat) run('copy');
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && e.target.tagName !== 'INPUT') remove();

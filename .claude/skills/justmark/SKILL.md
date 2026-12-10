@@ -171,8 +171,10 @@ So mouse-up → editor visible ≈ 0.6–0.8 s. Regressions past ~1 s or idle pa
   `HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\JustMark\command` = `"<exe>" "%1"`. The app
   writes it per a Settings toggle (on by default) and re-points it at startup, like Start at login. On
   Windows 11 it shows under Show more options. File associations get bmp/gif/webp too; the watcher stays
-  png/jpg/jpeg. The NSIS uninstaller removes the verb (`src-tauri/windows/hooks.nsh`, skipped with `/UPDATE`); it
-  leaves the Run entry, since a GUI upgrade that uninstalls first would otherwise turn Start at login off.
+  png/jpg/jpeg. The NSIS uninstaller removes the verb (`src-tauri/windows/hooks.nsh`, skipped with `/UPDATE`). Tauri's
+  uninstall deletes the Run entry without `/UPDATE` (value "justMark" = our "JustMark"), as in a GUI upgrade's default
+  "Uninstall before installing", so the installer reads it at GUI init and writes it back after installing. A real
+  uninstall removes it.
 
 ## Release
 
