@@ -753,9 +753,19 @@ fn open_clipboard(app: &AppHandle) -> bool {
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
         t
     };
-    let name = format!("Clipboard {:02}.{:02}.{:02}", t.wHour, t.wMinute, t.wSecond);
-    open(app, name.into(), Instant::now(), false, true, Some(clip));
+    open(app, clipboard_path(t.wHour, t.wMinute, t.wSecond), Instant::now(), false, true, Some(clip));
     true
+}
+
+/// The clipboard image's name as a path (never touched on disk). It needs an extension: callers take `file_stem()`,
+/// which would otherwise treat the `.SS` of `Clipboard HH.MM.SS` as one and drop the seconds.
+fn clipboard_path(h: u16, m: u16, s: u16) -> PathBuf {
+    format!("Clipboard {h:02}.{m:02}.{s:02}.png").into()
+}
+
+#[test]
+fn clipboard_name_keeps_the_seconds() {
+    assert_eq!(clipboard_path(9, 5, 7).file_stem().unwrap(), "Clipboard 09.05.07");
 }
 
 /// The clipboard's image as bytes the page can load, with the clipboard's sequence number: the registered PNG format if
