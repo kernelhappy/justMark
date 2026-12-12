@@ -288,6 +288,38 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   await t.applyCrop();
   assert.deepStrictEqual([t.get().png, t.get().crop], ['orig', null]);
 }
+// Undo/Redo while an applied crop encodes must not cut the history, and the pending crop is unsaved work (bughunt editor-draw-r2-1+editor-draw-r2-2).
+{
+  const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8'), m = re => src.match(re)[0];
+  let release, dirty = [], asked = 0, closed = 0;
+  const cls = new Set(['cropping']), stage = { classList: { contains: c => cls.has(c), add: c => cls.add(c), remove: c => cls.delete(c) } };
+  const shot = {}, els = {}, $ = id => (els[id] ??= { style: {}, setAttribute() {} }), sel = {};
+  const t = new Function('$', 'stage', 'shot', 'sel', 'URL', 'OffscreenCanvas', 'createImageBitmap', 'invoke', 'confirm',
+    `let gesture = false, poly = null, editing = null, swapping = false, png = 'orig', off = { x: 0, y: 0 }, shapes = [], hist = ['[[],null]'], step = 0, cur = null, modal = false;
+    const cropping = () => stage.classList.contains('cropping'), render = () => report();
+    ${m(/let box, full, crop = .*/)}
+    ${m(/const original = .*/)}
+    ${m(/const state = .*/)} ${m(/let saved = .*/)} ${m(/let kept = .*/)} ${m(/const report = .*/)} ${m(/const closeEditor = [\s\S]*?\n\};/)}
+    ${m(/function setShot\([\s\S]*?\n\}/)} ${m(/function showCrop\([\s\S]*?\n\}/)} ${m(/function endCrop\([\s\S]*?\n\}/)}
+    ${m(/async function applyCrop\([\s\S]*?\n\}/)} ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${m(/function go\(d\) \{[\s\S]*?\n\}/)}
+    full = [100, 80];
+    return { applyCrop, go, closeEditor, hist: () => hist, mark: s => { shapes = s; commit(); saved = kept = state(); report(); }, setBox: b => { box = b; } };`)(
+    $, stage, shot, sel, { createObjectURL: b => b, revokeObjectURL() {} },
+    class { getContext() { return { drawImage() {} }; } convertToBlob() { return 'crop'; } },
+    () => new Promise(res => { release = res; }), (cmd, a) => { if (cmd === 'dirty') dirty.push(a.d); if (cmd === 'close') closed++; }, () => (asked++, false));
+  t.mark([{ type: 'rect', l: 0, t: 0, r: 5, b: 5 }]); // markup, then Saved
+  dirty = [];
+  t.setBox({ l: 0, t: 0, r: 50, b: 40 });
+  const applying = t.applyCrop();
+  t.closeEditor();
+  assert.deepStrictEqual([asked, closed, dirty.at(-1)], [1, 0, true], 'a crop still encoding counted as clean');
+  t.go(-1);
+  release();
+  await applying;
+  const h = t.hist();
+  assert.ok(h.some(j => JSON.parse(j)[0].length === 1 && !JSON.parse(j)[1]), 'the markup step was cut from the history');
+  assert.deepStrictEqual(JSON.parse(h.at(-1)), [[{ type: 'rect', l: 0, t: 0, r: 5, b: 5 }], { x: 0, y: 0, w: 50, h: 40 }], 'the crop landed on an undone step');
+}
 // Toolbar presses while a new text is open: the editor keeps focus (so blur can't delete the empty text first), a swatch styles the pending text, Undo only cancels it.
 {
   const shapes = [{ type: 'text', c: 'red', size: 20, text: '' }], t = toolbar({ shapes, cur: 0, editing: 0, tool: 'text' });
@@ -368,7 +400,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   key('null', 'select');
   assert.strictEqual(log.length, 3, 'Esc with the Save menu open stepped back or closed');
   globalThis.document = { querySelector: () => null };
-  const ask = new Function('state', 'saved', 'confirm', 'invoke', `let modal; ${src.match(/const closeEditor = [\s\S]*?\n\};/)[0]} return closeEditor;`);
+  const ask = new Function('state', 'saved', 'confirm', 'invoke', `let modal, cutting = false; ${src.match(/const closeEditor = [\s\S]*?\n\};/)[0]} return closeEditor;`);
   const closed = [];
   ask(() => 'a', 'a', () => assert.fail('asked with nothing unsaved'), c => closed.push(c))();
   ask(() => 'b', 'a', () => false, c => closed.push(c))();
@@ -551,9 +583,9 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8').match(/async function applyCrop[\s\S]*?\n}\n/)[0];
   const status = { textContent: '' };
   let committed = 0;
-  const [applyCrop, cut] = new Function('$', 'box', 'endCrop', 'createImageBitmap', 'OffscreenCanvas', 'original', 'commit', 'showCrop', 'cropping',
+  const [applyCrop, cut] = new Function('$', 'box', 'endCrop', 'createImageBitmap', 'OffscreenCanvas', 'original', 'commit', 'showCrop', 'cropping', 'report',
     `let full = [9, 9], crop = null, cutting = false; const crops = new Map(); ${src} return [applyCrop, () => cutting];`)(
-    () => status, { l: 0, t: 0, r: 5, b: 5 }, () => {}, async () => { throw new Error('oom'); }, class {}, {}, () => committed++, () => {}, () => false);
+    () => status, { l: 0, t: 0, r: 5, b: 5 }, () => {}, async () => { throw new Error('oom'); }, class {}, {}, () => committed++, () => {}, () => false, () => {});
   await applyCrop();
   assert.match(status.textContent, /oom/, 'crop failure was silent');
   assert.deepStrictEqual([committed, cut()], [0, false], 'a failed crop committed, or left gestures blocked');
@@ -602,10 +634,20 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert(mq && +mq[1] >= 720, 'narrow-width rule for #bottom');
   assert.match(mq[2], /#zoombar \{[^}]*grid-row: 1/);
 }
+// editor-ui-r1-2: dock + zoom pill need ~945px side by side (the window opens at 960), and stacked, the zoom pill must clear the status toast.
+{
+  const css = (await import('node:fs')).readFileSync('./src/index.html', 'utf8');
+  const mq = css.match(/@media \(max-width: (\d+)px\) \{([^@]*?#bottom[^@]*?)\n  \}/);
+  assert(+mq[1] >= 945 && +mq[1] < 960, 'stack below the 960px minimum, above the ~945px the dock + zoom need');
+  assert.match(css, /@media \(max-width: 959px\) \{ #status \{ bottom: 1\d\dpx/);
+}
 { // editor-r5-2: a new text clicked near the image top starts at the top edge, not above it
   const { newTextY } = await import('./src/markup.js');
   assert.strictEqual(newTextY(3, 20, 0), 0);
   assert.strictEqual(newTextY(100, 20, 0), 100 - 20 * 1.25 / 2);
+  // editor-draw-r3-1: and near the bottom edge it keeps its first line inside
+  assert.strictEqual(newTextY(99, 20, 0, 100), 100 - 20 * 1.25);
+  assert.strictEqual(newTextY(50, 20, 0, 100), 50 - 20 * 1.25 / 2);
 }
 // editor-r5-3: fixed at left:50%, #status shrink-to-fits into 50vw unless its width is set explicitly.
 {
@@ -622,15 +664,20 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
 // Auto copy: only when leaving with unsaved markup and the setting on; never for our own dialogs (modal, busy) or mid-crop.
 {
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
-  const blur = ({ modal = false, busy = false, crop = false, editing = null, now = 'b', on = true }) => {
-    const ran = [];
-    const f = new Function('modal', 'busy', 'png', 'cropping', 'editing', 'state', 'saved', 'invoke', 'run',
+  // after: the state once an open text or polygon goes in (finishEdit/endPoly).
+  const blur = ({ modal = false, busy = false, crop = false, editing = null, poly = null, now = 'b', after = now, on = true }) => {
+    const ran = [], fin = () => { now = after; };
+    const f = new Function('modal', 'busy', 'png', 'cropping', 'editing', 'poly', 'finishEdit', 'endPoly', 'state', 'saved', 'invoke', 'run',
       `let onblur; ${src.match(/onblur = async [\s\S]*?\n\};/)[0]} return onblur;`)(
-      modal, busy, {}, () => crop, editing, () => now, 'a', async () => [{ autoCopy: on }], k => ran.push(k));
+      modal, busy, {}, () => crop, editing, poly, fin, fin, () => now, 'a', async () => [{ autoCopy: on }], k => ran.push(k));
     return f().then(() => ran.join());
   };
   assert.strictEqual(await blur({}), 'autocopy');
-  assert.strictEqual(await blur({ now: 'a', editing: 0 }), 'autocopy', 'a text being typed is unsaved');
+  assert.strictEqual(await blur({ now: 'a', editing: 0, after: 'b' }), 'autocopy', 'a text being typed is unsaved');
+  // bughunt export-r1-1+export-r1-2: the gate is the unsaved-work check after the open text/polygon goes in.
+  assert.strictEqual(await blur({ now: 'a', editing: 0 }), '', 'an empty or unchanged text edit copied the bare image');
+  assert.strictEqual(await blur({ now: 'a', poly: 0, after: 'b' }), 'autocopy', 'a polygon being drawn was ignored');
+  assert.strictEqual(await blur({ now: 'a', poly: 0 }), '', 'a dropped one-point polygon copied the bare image');
   for (const o of [{ modal: true }, { busy: true }, { crop: true }, { now: 'a' }, { on: false }]) assert.strictEqual(await blur(o), '', JSON.stringify(o));
 }
 // An Auto copy lets Esc close without asking, but Rust still sees unsaved work (Max windows, replace-in-place keep it).
@@ -638,7 +685,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
   const sent = [];
   const [run, esc] = new Function('ACTIONS', 'png', '$', 'opts', 'finishEdit', 'state', 'cropping', 'invoke', 'editing', 'gesture',
-    `let busy = false, next = null, poly = null; ${src.match(/let saved = .*/)[0]} ${src.match(/let kept = [\s\S]*?\n/)[0]} ${src.match(/const report = .*/)[0]}
+    `let busy = false, next = null, poly = null, cutting = false; ${src.match(/let saved = .*/)[0]} ${src.match(/let kept = [\s\S]*?\n/)[0]} ${src.match(/const report = .*/)[0]}
     ${src.match(/async function run\(key\) \{[\s\S]*?\n\}/)[0]} return [run, () => state() === saved];`)(
     { autocopy: async () => 'Copied as PNG', copy: async () => 'Copied as PNG' }, {}, () => ({}), { format: {} }, () => {},
     () => 'drawn', () => false, (c, a) => sent.push(a.d), null, false);
@@ -646,6 +693,32 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert.deepStrictEqual([esc(), sent.at(-1)], [true, true], 'an Auto copy made the window disposable');
   await run('copy');
   assert.deepStrictEqual(sent.at(-1), false, 'a pressed Copy left the window unsaved for Rust');
+}
+// bughunt export-r1-3: leaving again while an Auto copy encodes must end with the newer markup on the clipboard, not the
+// older snapshot (Rust refreshes `left` on each focus loss and refuses a write once the clipboard moved past it).
+{
+  const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
+  let screen = 'A', seq = 0, left, release, clipboard = 'other';
+  const tick = () => new Promise(r => setTimeout(r, 5));
+  const invoke = async (cmd, body) => {
+    if (cmd === 'settings') return [{ autoCopy: true }];
+    if (left !== seq) return false; // clip
+    seq++; clipboard = new TextDecoder().decode(body);
+    return true;
+  };
+  const encode = async () => { const at = screen; if (!release) await new Promise(r => { release = r; }); return { arrayBuffer: async () => new TextEncoder().encode(at).buffer }; };
+  const [onblur, saved] = new Function('modal', 'png', 'cropping', 'editing', 'poly', 'finishEdit', 'endPoly', 'state', 'invoke', 'report', '$', 'opts',
+    'encode', 'createImageBitmap', 'OffscreenCanvas', 'toDib',
+    `${src.match(/let saved = .*/)[0]} const ACTIONS = {${src.match(/async autocopy\(\) \{[\s\S]*?\n  \},/)[0]}}; ${src.match(/let busy[\s\S]*?\n\}/)[0]}
+    let onblur; ${src.match(/onblur = async [\s\S]*?\n\};/)[0]} return [onblur, () => saved];`)(
+    false, {}, () => false, null, null, () => {}, () => {}, () => screen, invoke, () => {}, () => ({}), { format: {} },
+    encode, async () => ({ width: 1, height: 1 }), class { getContext() { return { drawImage() {}, getImageData: () => ({ data: [] }) }; } }, () => new Uint8Array(0));
+  const blur = async () => { left = seq; onblur(); await tick(); };
+  await blur(); // A starts encoding (slow)
+  screen = 'B';
+  await blur(); // left again with B
+  release(); await tick(); await tick();
+  assert.deepStrictEqual([clipboard, saved()], ['B', 'B'], 'a second focus loss during an Auto copy left the older markup on the clipboard');
 }
 // Callout tail while typing: the live box (retext) keeps the edge facing the point as the text grows, and a callout right of it grows right.
 {
@@ -817,4 +890,30 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert.deepStrictEqual([shapes[0].see, shapes[0].op, restyle[1]('rect').op], [true, 0.7, 0.7]);
   assert.match(toSvg(shapes, { x: 0, y: 0, w: 9, h: 9 }), /<g opacity="0.7">/);
   assert.match(toSvg([{ ...shapes[0], op: undefined }], { x: 0, y: 0, w: 9, h: 9 }), /<g opacity="0.4">/);
+}
+// Hotkey recorder: global-hotkey turns KeyX/DigitN into the layout's VK_X/VK_N, so record the key's VK, not its position.
+{
+  const html = (await import('node:fs')).readFileSync('./src/settings.html', 'utf8');
+  const s = {}, key = { getAttribute: () => 'true' };
+  const down = new Function('s', 'key', 'record', 'apply', 'invoke', `${html.match(/onkeydown = e => \{[\s\S]*?\n  \};/)[0].replace('onkeydown =', 'return')}`)(s, key, () => {}, () => {}, () => {});
+  down({ key: 'A', code: 'KeyQ', keyCode: 65, shiftKey: true, altKey: true, preventDefault() {} }); // AZERTY's A
+  assert.strictEqual(s.hotkey, 'Shift+Alt+KeyA', 'AZERTY Shift+Alt+A recorded by position');
+  down({ key: '&', code: 'Digit1', keyCode: 49, ctrlKey: true, preventDefault() {} });
+  assert.strictEqual(s.hotkey, 'Ctrl+Digit1');
+  down({ key: 'F5', code: 'F5', keyCode: 116, preventDefault() {} });
+  assert.strictEqual(s.hotkey, 'F5');
+}
+// Build scripts: the remap flag must survive a profile path with a space (cargo splits RUSTFLAGS on whitespace).
+if (process.platform === 'win32') {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path'), cp = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flags-')), crate = path.join(dir, 'c');
+  fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "c"\nversion = "0.0.0"\nedition = "2021"\n');
+  fs.writeFileSync(path.join(crate, 'src', 'main.rs'), 'fn main() {}\n');
+  for (const f of ['release.cmd', 'build-release.cmd', 'promote.cmd']) {
+    const set = fs.readFileSync(`./${f}`, 'utf8').match(/^set .*RUSTFLAGS=.*$/m)[0];
+    fs.writeFileSync(path.join(dir, 'b.cmd'), `@echo off\r\nset "REAL=%USERPROFILE%"\r\nset "USERPROFILE=C:\\Temp Dir\\user"\r\n${set}\r\nset "USERPROFILE=%REAL%"\r\ncd /d "${crate}"\r\ncargo build -q --target-dir "${dir}\\t"\r\n`);
+    cp.execFileSync('cmd', ['/c', path.join(dir, 'b.cmd')], { stdio: 'pipe' }); // throws if cargo rejects the split flag
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
 }

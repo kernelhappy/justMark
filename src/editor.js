@@ -73,6 +73,9 @@ const ACTIONS = {
     const body = new Uint8Array(a.length + b.length);
     body.set(a);
     body.set(b, a.length);
+    // A newer one is queued (focus left again mid-encode): writing this older one would bump the clipboard past `left`,
+    // and Rust would then refuse the newer one.
+    if (next) return '';
     // false: something newer was copied meanwhile, so this stays unsaved (Esc still asks).
     return await invoke('clip', body, { headers: { png: String(a.length) } }) ? 'Copied as PNG' : '';
   },
@@ -101,19 +104,24 @@ let saved = '[[],null]';
 // whenever focus leaves (a new snip too), so it lets Esc close without asking but doesn't make the window disposable.
 // A text being typed or a stroke being drawn isn't in the history yet but counts.
 let kept = saved, reported = false;
-const report = () => { const d = editing != null || gesture || poly != null || state() !== kept; if (d !== reported) invoke('dirty', { d: reported = d }); };
+const report = () => { const d = editing != null || gesture || poly != null || cutting || state() !== kept; if (d !== reported) invoke('dirty', { d: reported = d }); };
 // While set, focus loss is our own dialog's (or the window closing), not the user leaving: no Auto copy.
 let modal = false;
 const closeEditor = () => {
   modal = true;
-  if (state() === saved || confirm('Close without saving or copying your markup?')) return invoke('close');
+  if ((state() === saved && !cutting) || confirm('Close without saving or copying your markup?')) return invoke('close');
   modal = false;
 };
 // Auto copy (a setting): leaving the window with unsaved markup copies it, as Copy would, so Esc won't ask (see `kept`).
-// Save and Print dialogs hold `busy`; a pending crop isn't markup yet.
+// Save and Print dialogs hold `busy`; a pending crop isn't markup yet. An open text or polygon goes in first, as for
+// Copy, and only then is checked: an empty or unchanged text, or a one-point polygon, leaves nothing to copy. Leaving
+// again while an Auto copy encodes queues another (see `run`).
 onblur = async () => {
-  if (modal || busy || !png || cropping() || (editing == null && state() === saved)) return;
-  if ((await invoke('settings'))[0].autoCopy) run('autocopy');
+  if (modal || (busy && busy !== 'autocopy') || !png || cropping() || (editing == null && poly == null && state() === saved)) return;
+  if (!(await invoke('settings'))[0].autoCopy) return;
+  finishEdit();
+  endPoly();
+  if (state() !== saved) run('autocopy');
 };
 
 // One action at a time: a second Save would open a second dialog, and encodes are heavy. A Copy pressed while one runs
@@ -127,8 +135,8 @@ async function run(key) {
   if (cropping()) { $('status').textContent = 'Apply or cancel the crop first'; return; }
   finishEdit(); // toolbar presses keep an open text focused, so its typed text isn't in shapes yet
   endPoly(); // a polygon being drawn goes in as it stands
-  if (busy) { if (key === 'copy') next = key; return; }
-  busy = true;
+  if (busy) { if (key === 'copy' || key === 'autocopy') next = key; return; }
+  busy = key; // which one: focus lost during an Auto copy is the user leaving again, not our dialog
   $('status').textContent = 'Working…';
   try {
     const at = state(), msg = await act(opts.format.value);
@@ -253,7 +261,8 @@ async function applyCrop() {
   const next = x || y || w !== full[0] || h !== full[1] ? { x, y, w, h } : null, key = JSON.stringify(next);
   if (key === JSON.stringify(crop)) return;
   if (!crops.has(key)) {
-    cutting = true; // gestures wait: the offset changes when this lands
+    cutting = true; // gestures and Undo/Redo wait: the offset changes when this lands. Unsaved work meanwhile (see report).
+    report();
     try {
       const img = await createImageBitmap(original, x, y, w, h), c = new OffscreenCanvas(w, h);
       c.getContext('2d').drawImage(img, 0, 0);
@@ -263,6 +272,7 @@ async function applyCrop() {
       return;
     } finally {
       cutting = false;
+      report();
     }
     if (cropping()) return; // Crop was pressed again meanwhile: it shows the original, with the old crop's box
   }
@@ -414,7 +424,7 @@ function commit() {
   render();
 }
 function go(d) {
-  if (!hist[step + d]) return;
+  if (cutting || !hist[step + d]) return; // an applied crop still encoding: its commit would cut the history from the undone step
   step += d;
   [shapes, crop] = JSON.parse(hist[step]);
   cur = null;
@@ -649,7 +659,7 @@ function markDown(e) {
       stage.onpointerup = null;
       if (hit && shapes[hi].size) return startEdit(hi);
       const { c, fc } = styleOf(tool), size = styleOf(tool).size * dpr;
-      startEdit(shapes.push({ type: 'text', c, fc, size, x: p0[0], y: newTextY(p0[1], size, off.y), text: '', em: 0 }) - 1);
+      startEdit(shapes.push({ type: 'text', c, fc, size, x: p0[0], y: newTextY(p0[1], size, off.y, off.y + shot.naturalHeight), text: '', em: 0 }) - 1);
     };
     return;
   } else {

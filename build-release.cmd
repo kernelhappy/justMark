@@ -6,7 +6,7 @@ rem only asks, and the tray copy didn't go (the build then failed on the locked 
 taskkill /f /im justmark.exe >nul 2>&1
 powershell -NoProfile -Command "Wait-Process justmark -Timeout 10 -ErrorAction SilentlyContinue; exit 0"
 rem Same RUSTFLAGS as promote.cmd, so switching between the two doesn't force a full rebuild.
-set RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~
+set "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~"
 call npx tauri build --no-bundle
 if errorlevel 1 (
   echo.

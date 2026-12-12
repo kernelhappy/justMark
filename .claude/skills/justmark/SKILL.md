@@ -179,7 +179,7 @@ So mouse-up → editor visible ≈ 0.6–0.8 s. Regressions past ~1 s or idle pa
 ## Release
 
 Bump `version` in `tauri.conf.json` and `Cargo.toml`, commit, push, run `release.cmd`: it builds with
-`RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~` (as `promote.cmd` does; otherwise the exe embeds
+`CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~` (unlike RUSTFLAGS, survives a space in the profile path; as `promote.cmd` does; otherwise the exe embeds
 `C:\Users\<name>\.cargo\registry\…` paths) and puts `justmark.exe`, `justMark_X.Y.Z_x64-setup.exe` and
 `justMark_X.Y.Z_x64-portable.zip` (exe + `LICENSE`) in `dist/X.Y.Z/` (gitignored; older versions are kept; `target/`
 is only cargo's cache). The installer's finish page offers "Create desktop shortcut", unticked by default

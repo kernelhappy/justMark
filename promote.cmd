@@ -8,7 +8,7 @@ taskkill /f /im justmark.exe >nul 2>&1
 powershell -NoProfile -Command "Wait-Process justmark -Timeout 10 -ErrorAction SilentlyContinue; exit 0"
 rem Keep the user profile path (username) out of the exe's embedded dependency paths. Same flags as
 rem build-release.cmd, so switching between the two doesn't force a full rebuild.
-set RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~
+set "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~"
 call npx tauri build
 if errorlevel 1 (
   echo.
