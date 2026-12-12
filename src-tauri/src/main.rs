@@ -507,7 +507,9 @@ fn watch_images(
                 }
                 sleep(retry);
             }
-            let Some(now) = found else { continue };
+            // No new location: the folder was deleted where it is, and is back (Snipping Tool or screenshots_dir
+            // makes it again), so watch the same path anew; the old watch died with the folder.
+            let Some(now) = found.or_else(|| resolve().filter(|p| p.is_dir())) else { continue };
             let _ = watcher.unwatch(&old);
             if let Some(parent) = old.parent() {
                 let _ = watcher.unwatch(parent);
@@ -556,6 +558,27 @@ fn watch_follows_the_folder_when_it_moves() {
     std::fs::write(c3.join("3.png"), b"x").unwrap();
     assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok_and(|p| p.ends_with("3.png")), "not watched after the old folder was deleted");
     let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn watch_comes_back_when_the_folder_is_deleted_in_place() {
+    // The location never changes: the folder is deleted and made again where it was (screenshots_dir recreates it).
+    let a = std::env::temp_dir().join("justmark-recreate-test").join("Screenshots");
+    let _ = std::fs::remove_dir_all(a.parent().unwrap());
+    std::fs::create_dir_all(&a).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let a2 = a.clone();
+    watch_images(move || screenshots_dir(Some(a2.clone()), None), Duration::from_millis(20), move |p| {
+        let _ = tx.lock().unwrap().send(p);
+    })
+    .unwrap();
+    std::fs::remove_dir_all(&a).unwrap();
+    sleep(Duration::from_millis(1500));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join("1.png"), b"x").unwrap();
+    assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok_and(|p| p.ends_with("1.png")), "not watched after it was recreated");
+    let _ = std::fs::remove_dir_all(a.parent().unwrap());
 }
 
 /// What a Start-at-login click should make the entry: the opposite of what it really is now.
@@ -808,7 +831,25 @@ fn bmp_header_points_past_masks_and_palette() {
 
 fn screenshots() -> Option<PathBuf> {
     use known_folders::{get_known_folder_path, KnownFolder};
-    screenshots_dir(get_known_folder_path(KnownFolder::Screenshots), get_known_folder_path(KnownFolder::Pictures))
+    screenshots_dir(screenshots_unverified(), get_known_folder_path(KnownFolder::Pictures))
+}
+
+/// The Screenshots location even while that folder is missing: known_folders verifies it exists, so a redirected
+/// folder that was deleted would read as absent and Pictures\Screenshots be watched instead.
+fn screenshots_unverified() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Screenshots, KF_FLAG_DONT_VERIFY};
+    let mut p = std::ptr::null_mut();
+    // SAFETY: p receives a CoTaskMemAlloc'd, NUL-terminated string (or null), read once and freed here.
+    unsafe {
+        let ok = SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &mut p) >= 0;
+        let path = (ok && !p.is_null()).then(|| {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, len)))
+        });
+        windows_sys::Win32::System::Com::CoTaskMemFree(p as _);
+        path
+    }
 }
 
 /// Settings…: one settings window; a second click brings it back.
