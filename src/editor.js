@@ -659,7 +659,7 @@ function markDown(e) {
       stage.onpointerup = null;
       if (hit && shapes[hi].size) return startEdit(hi);
       const { c, fc } = styleOf(tool), size = styleOf(tool).size * dpr;
-      startEdit(shapes.push({ type: 'text', c, fc, size, x: p0[0], y: newTextY(p0[1], size, off.y), text: '', em: 0 }) - 1);
+      startEdit(shapes.push({ type: 'text', c, fc, size, x: p0[0], y: newTextY(p0[1], size, off.y, off.y + shot.naturalHeight), text: '', em: 0 }) - 1);
     };
     return;
   } else {

@@ -638,6 +638,9 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const { newTextY } = await import('./src/markup.js');
   assert.strictEqual(newTextY(3, 20, 0), 0);
   assert.strictEqual(newTextY(100, 20, 0), 100 - 20 * 1.25 / 2);
+  // editor-draw-r3-1: and near the bottom edge it keeps its first line inside
+  assert.strictEqual(newTextY(99, 20, 0, 100), 100 - 20 * 1.25);
+  assert.strictEqual(newTextY(50, 20, 0, 100), 50 - 20 * 1.25 / 2);
 }
 // editor-r5-3: fixed at left:50%, #status shrink-to-fits into 50vw unless its width is set explicitly.
 {
