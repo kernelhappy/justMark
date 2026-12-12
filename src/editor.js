@@ -104,12 +104,12 @@ let saved = '[[],null]';
 // whenever focus leaves (a new snip too), so it lets Esc close without asking but doesn't make the window disposable.
 // A text being typed or a stroke being drawn isn't in the history yet but counts.
 let kept = saved, reported = false;
-const report = () => { const d = editing != null || gesture || poly != null || state() !== kept; if (d !== reported) invoke('dirty', { d: reported = d }); };
+const report = () => { const d = editing != null || gesture || poly != null || cutting || state() !== kept; if (d !== reported) invoke('dirty', { d: reported = d }); };
 // While set, focus loss is our own dialog's (or the window closing), not the user leaving: no Auto copy.
 let modal = false;
 const closeEditor = () => {
   modal = true;
-  if (state() === saved || confirm('Close without saving or copying your markup?')) return invoke('close');
+  if ((state() === saved && !cutting) || confirm('Close without saving or copying your markup?')) return invoke('close');
   modal = false;
 };
 // Auto copy (a setting): leaving the window with unsaved markup copies it, as Copy would, so Esc won't ask (see `kept`).
@@ -261,7 +261,8 @@ async function applyCrop() {
   const next = x || y || w !== full[0] || h !== full[1] ? { x, y, w, h } : null, key = JSON.stringify(next);
   if (key === JSON.stringify(crop)) return;
   if (!crops.has(key)) {
-    cutting = true; // gestures wait: the offset changes when this lands
+    cutting = true; // gestures and Undo/Redo wait: the offset changes when this lands. Unsaved work meanwhile (see report).
+    report();
     try {
       const img = await createImageBitmap(original, x, y, w, h), c = new OffscreenCanvas(w, h);
       c.getContext('2d').drawImage(img, 0, 0);
@@ -271,6 +272,7 @@ async function applyCrop() {
       return;
     } finally {
       cutting = false;
+      report();
     }
     if (cropping()) return; // Crop was pressed again meanwhile: it shows the original, with the old crop's box
   }
@@ -422,7 +424,7 @@ function commit() {
   render();
 }
 function go(d) {
-  if (!hist[step + d]) return;
+  if (cutting || !hist[step + d]) return; // an applied crop still encoding: its commit would cut the history from the undone step
   step += d;
   [shapes, crop] = JSON.parse(hist[step]);
   cur = null;

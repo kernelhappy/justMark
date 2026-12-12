@@ -288,6 +288,38 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   await t.applyCrop();
   assert.deepStrictEqual([t.get().png, t.get().crop], ['orig', null]);
 }
+// Undo/Redo while an applied crop encodes must not cut the history, and the pending crop is unsaved work (bughunt editor-draw-r2-1+editor-draw-r2-2).
+{
+  const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8'), m = re => src.match(re)[0];
+  let release, dirty = [], asked = 0, closed = 0;
+  const cls = new Set(['cropping']), stage = { classList: { contains: c => cls.has(c), add: c => cls.add(c), remove: c => cls.delete(c) } };
+  const shot = {}, els = {}, $ = id => (els[id] ??= { style: {}, setAttribute() {} }), sel = {};
+  const t = new Function('$', 'stage', 'shot', 'sel', 'URL', 'OffscreenCanvas', 'createImageBitmap', 'invoke', 'confirm',
+    `let gesture = false, poly = null, editing = null, swapping = false, png = 'orig', off = { x: 0, y: 0 }, shapes = [], hist = ['[[],null]'], step = 0, cur = null, modal = false;
+    const cropping = () => stage.classList.contains('cropping'), render = () => report();
+    ${m(/let box, full, crop = .*/)}
+    ${m(/const original = .*/)}
+    ${m(/const state = .*/)} ${m(/let saved = .*/)} ${m(/let kept = .*/)} ${m(/const report = .*/)} ${m(/const closeEditor = [\s\S]*?\n\};/)}
+    ${m(/function setShot\([\s\S]*?\n\}/)} ${m(/function showCrop\([\s\S]*?\n\}/)} ${m(/function endCrop\([\s\S]*?\n\}/)}
+    ${m(/async function applyCrop\([\s\S]*?\n\}/)} ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${m(/function go\(d\) \{[\s\S]*?\n\}/)}
+    full = [100, 80];
+    return { applyCrop, go, closeEditor, hist: () => hist, mark: s => { shapes = s; commit(); saved = kept = state(); report(); }, setBox: b => { box = b; } };`)(
+    $, stage, shot, sel, { createObjectURL: b => b, revokeObjectURL() {} },
+    class { getContext() { return { drawImage() {} }; } convertToBlob() { return 'crop'; } },
+    () => new Promise(res => { release = res; }), (cmd, a) => { if (cmd === 'dirty') dirty.push(a.d); if (cmd === 'close') closed++; }, () => (asked++, false));
+  t.mark([{ type: 'rect', l: 0, t: 0, r: 5, b: 5 }]); // markup, then Saved
+  dirty = [];
+  t.setBox({ l: 0, t: 0, r: 50, b: 40 });
+  const applying = t.applyCrop();
+  t.closeEditor();
+  assert.deepStrictEqual([asked, closed, dirty.at(-1)], [1, 0, true], 'a crop still encoding counted as clean');
+  t.go(-1);
+  release();
+  await applying;
+  const h = t.hist();
+  assert.ok(h.some(j => JSON.parse(j)[0].length === 1 && !JSON.parse(j)[1]), 'the markup step was cut from the history');
+  assert.deepStrictEqual(JSON.parse(h.at(-1)), [[{ type: 'rect', l: 0, t: 0, r: 5, b: 5 }], { x: 0, y: 0, w: 50, h: 40 }], 'the crop landed on an undone step');
+}
 // Toolbar presses while a new text is open: the editor keeps focus (so blur can't delete the empty text first), a swatch styles the pending text, Undo only cancels it.
 {
   const shapes = [{ type: 'text', c: 'red', size: 20, text: '' }], t = toolbar({ shapes, cur: 0, editing: 0, tool: 'text' });
@@ -368,7 +400,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   key('null', 'select');
   assert.strictEqual(log.length, 3, 'Esc with the Save menu open stepped back or closed');
   globalThis.document = { querySelector: () => null };
-  const ask = new Function('state', 'saved', 'confirm', 'invoke', `let modal; ${src.match(/const closeEditor = [\s\S]*?\n\};/)[0]} return closeEditor;`);
+  const ask = new Function('state', 'saved', 'confirm', 'invoke', `let modal, cutting = false; ${src.match(/const closeEditor = [\s\S]*?\n\};/)[0]} return closeEditor;`);
   const closed = [];
   ask(() => 'a', 'a', () => assert.fail('asked with nothing unsaved'), c => closed.push(c))();
   ask(() => 'b', 'a', () => false, c => closed.push(c))();
@@ -551,9 +583,9 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8').match(/async function applyCrop[\s\S]*?\n}\n/)[0];
   const status = { textContent: '' };
   let committed = 0;
-  const [applyCrop, cut] = new Function('$', 'box', 'endCrop', 'createImageBitmap', 'OffscreenCanvas', 'original', 'commit', 'showCrop', 'cropping',
+  const [applyCrop, cut] = new Function('$', 'box', 'endCrop', 'createImageBitmap', 'OffscreenCanvas', 'original', 'commit', 'showCrop', 'cropping', 'report',
     `let full = [9, 9], crop = null, cutting = false; const crops = new Map(); ${src} return [applyCrop, () => cutting];`)(
-    () => status, { l: 0, t: 0, r: 5, b: 5 }, () => {}, async () => { throw new Error('oom'); }, class {}, {}, () => committed++, () => {}, () => false);
+    () => status, { l: 0, t: 0, r: 5, b: 5 }, () => {}, async () => { throw new Error('oom'); }, class {}, {}, () => committed++, () => {}, () => false, () => {});
   await applyCrop();
   assert.match(status.textContent, /oom/, 'crop failure was silent');
   assert.deepStrictEqual([committed, cut()], [0, false], 'a failed crop committed, or left gestures blocked');
@@ -643,7 +675,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
   const sent = [];
   const [run, esc] = new Function('ACTIONS', 'png', '$', 'opts', 'finishEdit', 'state', 'cropping', 'invoke', 'editing', 'gesture',
-    `let busy = false, next = null, poly = null; ${src.match(/let saved = .*/)[0]} ${src.match(/let kept = [\s\S]*?\n/)[0]} ${src.match(/const report = .*/)[0]}
+    `let busy = false, next = null, poly = null, cutting = false; ${src.match(/let saved = .*/)[0]} ${src.match(/let kept = [\s\S]*?\n/)[0]} ${src.match(/const report = .*/)[0]}
     ${src.match(/async function run\(key\) \{[\s\S]*?\n\}/)[0]} return [run, () => state() === saved];`)(
     { autocopy: async () => 'Copied as PNG', copy: async () => 'Copied as PNG' }, {}, () => ({}), { format: {} }, () => {},
     () => 'drawn', () => false, (c, a) => sent.push(a.d), null, false);
