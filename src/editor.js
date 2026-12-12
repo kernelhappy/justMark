@@ -73,6 +73,9 @@ const ACTIONS = {
     const body = new Uint8Array(a.length + b.length);
     body.set(a);
     body.set(b, a.length);
+    // A newer one is queued (focus left again mid-encode): writing this older one would bump the clipboard past `left`,
+    // and Rust would then refuse the newer one.
+    if (next) return '';
     // false: something newer was copied meanwhile, so this stays unsaved (Esc still asks).
     return await invoke('clip', body, { headers: { png: String(a.length) } }) ? 'Copied as PNG' : '';
   },
@@ -111,9 +114,10 @@ const closeEditor = () => {
 };
 // Auto copy (a setting): leaving the window with unsaved markup copies it, as Copy would, so Esc won't ask (see `kept`).
 // Save and Print dialogs hold `busy`; a pending crop isn't markup yet. An open text or polygon goes in first, as for
-// Copy, and only then is checked: an empty or unchanged text, or a one-point polygon, leaves nothing to copy.
+// Copy, and only then is checked: an empty or unchanged text, or a one-point polygon, leaves nothing to copy. Leaving
+// again while an Auto copy encodes queues another (see `run`).
 onblur = async () => {
-  if (modal || busy || !png || cropping() || (editing == null && poly == null && state() === saved)) return;
+  if (modal || (busy && busy !== 'autocopy') || !png || cropping() || (editing == null && poly == null && state() === saved)) return;
   if (!(await invoke('settings'))[0].autoCopy) return;
   finishEdit();
   endPoly();
@@ -131,8 +135,8 @@ async function run(key) {
   if (cropping()) { $('status').textContent = 'Apply or cancel the crop first'; return; }
   finishEdit(); // toolbar presses keep an open text focused, so its typed text isn't in shapes yet
   endPoly(); // a polygon being drawn goes in as it stands
-  if (busy) { if (key === 'copy') next = key; return; }
-  busy = true;
+  if (busy) { if (key === 'copy' || key === 'autocopy') next = key; return; }
+  busy = key; // which one: focus lost during an Auto copy is the user leaving again, not our dialog
   $('status').textContent = 'Working…';
   try {
     const at = state(), msg = await act(opts.format.value);

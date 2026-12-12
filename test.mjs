@@ -652,6 +652,32 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   await run('copy');
   assert.deepStrictEqual(sent.at(-1), false, 'a pressed Copy left the window unsaved for Rust');
 }
+// bughunt export-r1-3: leaving again while an Auto copy encodes must end with the newer markup on the clipboard, not the
+// older snapshot (Rust refreshes `left` on each focus loss and refuses a write once the clipboard moved past it).
+{
+  const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
+  let screen = 'A', seq = 0, left, release, clipboard = 'other';
+  const tick = () => new Promise(r => setTimeout(r, 5));
+  const invoke = async (cmd, body) => {
+    if (cmd === 'settings') return [{ autoCopy: true }];
+    if (left !== seq) return false; // clip
+    seq++; clipboard = new TextDecoder().decode(body);
+    return true;
+  };
+  const encode = async () => { const at = screen; if (!release) await new Promise(r => { release = r; }); return { arrayBuffer: async () => new TextEncoder().encode(at).buffer }; };
+  const [onblur, saved] = new Function('modal', 'png', 'cropping', 'editing', 'poly', 'finishEdit', 'endPoly', 'state', 'invoke', 'report', '$', 'opts',
+    'encode', 'createImageBitmap', 'OffscreenCanvas', 'toDib',
+    `${src.match(/let saved = .*/)[0]} const ACTIONS = {${src.match(/async autocopy\(\) \{[\s\S]*?\n  \},/)[0]}}; ${src.match(/let busy[\s\S]*?\n\}/)[0]}
+    let onblur; ${src.match(/onblur = async [\s\S]*?\n\};/)[0]} return [onblur, () => saved];`)(
+    false, {}, () => false, null, null, () => {}, () => {}, () => screen, invoke, () => {}, () => ({}), { format: {} },
+    encode, async () => ({ width: 1, height: 1 }), class { getContext() { return { drawImage() {}, getImageData: () => ({ data: [] }) }; } }, () => new Uint8Array(0));
+  const blur = async () => { left = seq; onblur(); await tick(); };
+  await blur(); // A starts encoding (slow)
+  screen = 'B';
+  await blur(); // left again with B
+  release(); await tick(); await tick();
+  assert.deepStrictEqual([clipboard, saved()], ['B', 'B'], 'a second focus loss during an Auto copy left the older markup on the clipboard');
+}
 // Callout tail while typing: the live box (retext) keeps the edge facing the point as the text grows, and a callout right of it grows right.
 {
   const { retext, bounds } = await import('./src/markup.js');
