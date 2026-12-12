@@ -110,10 +110,14 @@ const closeEditor = () => {
   modal = false;
 };
 // Auto copy (a setting): leaving the window with unsaved markup copies it, as Copy would, so Esc won't ask (see `kept`).
-// Save and Print dialogs hold `busy`; a pending crop isn't markup yet.
+// Save and Print dialogs hold `busy`; a pending crop isn't markup yet. An open text or polygon goes in first, as for
+// Copy, and only then is checked: an empty or unchanged text, or a one-point polygon, leaves nothing to copy.
 onblur = async () => {
-  if (modal || busy || !png || cropping() || (editing == null && state() === saved)) return;
-  if ((await invoke('settings'))[0].autoCopy) run('autocopy');
+  if (modal || busy || !png || cropping() || (editing == null && poly == null && state() === saved)) return;
+  if (!(await invoke('settings'))[0].autoCopy) return;
+  finishEdit();
+  endPoly();
+  if (state() !== saved) run('autocopy');
 };
 
 // One action at a time: a second Save would open a second dialog, and encodes are heavy. A Copy pressed while one runs

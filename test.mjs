@@ -622,15 +622,20 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
 // Auto copy: only when leaving with unsaved markup and the setting on; never for our own dialogs (modal, busy) or mid-crop.
 {
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
-  const blur = ({ modal = false, busy = false, crop = false, editing = null, now = 'b', on = true }) => {
-    const ran = [];
-    const f = new Function('modal', 'busy', 'png', 'cropping', 'editing', 'state', 'saved', 'invoke', 'run',
+  // after: the state once an open text or polygon goes in (finishEdit/endPoly).
+  const blur = ({ modal = false, busy = false, crop = false, editing = null, poly = null, now = 'b', after = now, on = true }) => {
+    const ran = [], fin = () => { now = after; };
+    const f = new Function('modal', 'busy', 'png', 'cropping', 'editing', 'poly', 'finishEdit', 'endPoly', 'state', 'saved', 'invoke', 'run',
       `let onblur; ${src.match(/onblur = async [\s\S]*?\n\};/)[0]} return onblur;`)(
-      modal, busy, {}, () => crop, editing, () => now, 'a', async () => [{ autoCopy: on }], k => ran.push(k));
+      modal, busy, {}, () => crop, editing, poly, fin, fin, () => now, 'a', async () => [{ autoCopy: on }], k => ran.push(k));
     return f().then(() => ran.join());
   };
   assert.strictEqual(await blur({}), 'autocopy');
-  assert.strictEqual(await blur({ now: 'a', editing: 0 }), 'autocopy', 'a text being typed is unsaved');
+  assert.strictEqual(await blur({ now: 'a', editing: 0, after: 'b' }), 'autocopy', 'a text being typed is unsaved');
+  // bughunt export-r1-1+export-r1-2: the gate is the unsaved-work check after the open text/polygon goes in.
+  assert.strictEqual(await blur({ now: 'a', editing: 0 }), '', 'an empty or unchanged text edit copied the bare image');
+  assert.strictEqual(await blur({ now: 'a', poly: 0, after: 'b' }), 'autocopy', 'a polygon being drawn was ignored');
+  assert.strictEqual(await blur({ now: 'a', poly: 0 }), '', 'a dropped one-point polygon copied the bare image');
   for (const o of [{ modal: true }, { busy: true }, { crop: true }, { now: 'a' }, { on: false }]) assert.strictEqual(await blur(o), '', JSON.stringify(o));
 }
 // An Auto copy lets Esc close without asking, but Rust still sees unsaved work (Max windows, replace-in-place keep it).
