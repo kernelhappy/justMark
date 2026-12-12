@@ -20,7 +20,7 @@ use std::{
 };
 use tauri::{
     ipc::{InvokeBody, Request, Response}, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}, AppHandle, Manager, PhysicalPosition, PhysicalSize,
-    RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    RunEvent, Runtime, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -618,14 +618,52 @@ fn settings_fill_missing_fields_with_defaults() {
 
 /// Registers the Open latest image hotkey in place of the old one. False when it can't be had (another app holds it,
 /// or it doesn't parse); the settings window then says "taken".
-fn set_hotkey(app: &AppHandle, keys: &str) -> bool {
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    keys.is_empty() || keys.parse::<Shortcut>().is_ok_and(|k| gs.register(k).is_ok())
+/// Done on the main thread: the plugin's unregister_all holds its lock while it waits for the main thread, so from a
+/// worker it would hang against the main thread taking that lock (a hotkey press, `settings`).
+fn set_hotkey<R: Runtime>(app: &AppHandle<R>, keys: &str) -> bool {
+    let (h, keys, (tx, rx)) = (app.clone(), keys.to_owned(), std::sync::mpsc::channel());
+    let swap = move || {
+        let gs = h.global_shortcut();
+        let _ = gs.unregister_all();
+        let _ = tx.send(keys.is_empty() || keys.parse::<Shortcut>().is_ok_and(|k| gs.register(k).is_ok()));
+    };
+    app.run_on_main_thread(swap).is_ok() && rx.recv().unwrap_or(false)
 }
 
-fn hotkey_held(app: &AppHandle, keys: &str) -> bool {
+fn hotkey_held<R: Runtime>(app: &AppHandle<R>, keys: &str) -> bool {
     keys.is_empty() || keys.parse::<Shortcut>().is_ok_and(|k| app.global_shortcut().is_registered(k))
+}
+
+#[test]
+fn set_hotkey_off_the_main_thread_doesnt_deadlock_it() {
+    use std::sync::mpsc::channel;
+    let (ready_tx, ready) = channel();
+    std::thread::spawn(move || {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let h = app.handle().clone();
+        app.run(move |_, e| {
+            if matches!(e, RunEvent::Ready) {
+                let _ = ready_tx.send(h.clone());
+            }
+        });
+    });
+    let h = ready.recv().unwrap();
+    // The main thread checks the hotkey (the settings window's `settings`) while a worker sets it (`set_settings`).
+    let (busy_tx, busy) = channel();
+    let h2 = h.clone();
+    h.run_on_main_thread(move || {
+        let _ = busy_tx.send(());
+        sleep(Duration::from_millis(300));
+        hotkey_held(&h2, "Shift+Alt+KeyS");
+    })
+    .unwrap();
+    busy.recv().unwrap();
+    let (done_tx, done) = channel();
+    std::thread::spawn(move || done_tx.send(set_hotkey(&h, "")));
+    assert!(done.recv_timeout(Duration::from_secs(5)).is_ok(), "set_hotkey and the main thread wait on each other");
 }
 
 /// The newest image in the folder (what Open latest image opens, clipboard aside), by when it was created: a copy keeps its source's
