@@ -881,3 +881,15 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert.match(toSvg(shapes, { x: 0, y: 0, w: 9, h: 9 }), /<g opacity="0.7">/);
   assert.match(toSvg([{ ...shapes[0], op: undefined }], { x: 0, y: 0, w: 9, h: 9 }), /<g opacity="0.4">/);
 }
+// Hotkey recorder: global-hotkey turns KeyX/DigitN into the layout's VK_X/VK_N, so record the key's VK, not its position.
+{
+  const html = (await import('node:fs')).readFileSync('./src/settings.html', 'utf8');
+  const s = {}, key = { getAttribute: () => 'true' };
+  const down = new Function('s', 'key', 'record', 'apply', 'invoke', `${html.match(/onkeydown = e => \{[\s\S]*?\n  \};/)[0].replace('onkeydown =', 'return')}`)(s, key, () => {}, () => {}, () => {});
+  down({ key: 'A', code: 'KeyQ', keyCode: 65, shiftKey: true, altKey: true, preventDefault() {} }); // AZERTY's A
+  assert.strictEqual(s.hotkey, 'Shift+Alt+KeyA', 'AZERTY Shift+Alt+A recorded by position');
+  down({ key: '&', code: 'Digit1', keyCode: 49, ctrlKey: true, preventDefault() {} });
+  assert.strictEqual(s.hotkey, 'Ctrl+Digit1');
+  down({ key: 'F5', code: 'F5', keyCode: 116, preventDefault() {} });
+  assert.strictEqual(s.hotkey, 'F5');
+}

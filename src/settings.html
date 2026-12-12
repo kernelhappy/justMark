@@ -80,7 +80,10 @@
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key) || e.code === 'PrintScreen' || !e.code) return;
     const mods = [e.ctrlKey && 'Ctrl', e.shiftKey && 'Shift', e.altKey && 'Alt', e.metaKey && 'Super'].filter(Boolean);
     if (!mods.length && !/^F\d+$/.test(e.code)) return;
-    s.hotkey = [...mods, e.code].join('+');
+    // global-hotkey registers KeyX/DigitN as the layout's VK_X/VK_N, so letters and digits come from the key's VK
+    // (keyCode), not its position: AZERTY's A is at KeyQ. ponytail: other keys stay by position (OEM VKs vary by layout).
+    const vk = String.fromCharCode(e.keyCode);
+    s.hotkey = [...mods, /^[A-Z]$/.test(vk) ? 'Key' + vk : /^\d$/.test(vk) ? 'Digit' + vk : e.code].join('+');
     record(false);
     apply();
   };
