@@ -903,3 +903,17 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   down({ key: 'F5', code: 'F5', keyCode: 116, preventDefault() {} });
   assert.strictEqual(s.hotkey, 'F5');
 }
+// Build scripts: the remap flag must survive a profile path with a space (cargo splits RUSTFLAGS on whitespace).
+if (process.platform === 'win32') {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path'), cp = await import('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flags-')), crate = path.join(dir, 'c');
+  fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "c"\nversion = "0.0.0"\nedition = "2021"\n');
+  fs.writeFileSync(path.join(crate, 'src', 'main.rs'), 'fn main() {}\n');
+  for (const f of ['release.cmd', 'build-release.cmd', 'promote.cmd']) {
+    const set = fs.readFileSync(`./${f}`, 'utf8').match(/^set .*RUSTFLAGS=.*$/m)[0];
+    fs.writeFileSync(path.join(dir, 'b.cmd'), `@echo off\r\nset "REAL=%USERPROFILE%"\r\nset "USERPROFILE=C:\\Temp Dir\\user"\r\n${set}\r\nset "USERPROFILE=%REAL%"\r\ncd /d "${crate}"\r\ncargo build -q --target-dir "${dir}\\t"\r\n`);
+    cp.execFileSync('cmd', ['/c', path.join(dir, 'b.cmd')], { stdio: 'pipe' }); // throws if cargo rejects the split flag
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}

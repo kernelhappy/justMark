@@ -6,7 +6,7 @@ rem A dev copy running from target\release (build-release.cmd starts one) locks 
 rem forced and waited for, as the other scripts do. The installed copy keeps running.
 powershell -NoProfile -Command "Get-Process justmark -ErrorAction SilentlyContinue | Where-Object Path -eq \"$PWD\src-tauri\target\release\justmark.exe\" | ForEach-Object { $_.Kill(); $_.WaitForExit(10000) } | Out-Null; exit 0"
 rem Same RUSTFLAGS as promote.cmd and build-release.cmd: keeps the user profile path out of the exe, no full rebuild.
-set RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~
+set "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=~"
 call npx tauri build
 if errorlevel 1 (
   echo.
