@@ -634,6 +634,13 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert(mq && +mq[1] >= 720, 'narrow-width rule for #bottom');
   assert.match(mq[2], /#zoombar \{[^}]*grid-row: 1/);
 }
+// editor-ui-r1-2: dock + zoom pill need ~945px side by side (the window opens at 960), and stacked, the zoom pill must clear the status toast.
+{
+  const css = (await import('node:fs')).readFileSync('./src/index.html', 'utf8');
+  const mq = css.match(/@media \(max-width: (\d+)px\) \{([^@]*?#bottom[^@]*?)\n  \}/);
+  assert(+mq[1] >= 945 && +mq[1] < 960, 'stack below the 960px minimum, above the ~945px the dock + zoom need');
+  assert.match(css, /@media \(max-width: 959px\) \{ #status \{ bottom: 1\d\dpx/);
+}
 { // editor-r5-2: a new text clicked near the image top starts at the top edge, not above it
   const { newTextY } = await import('./src/markup.js');
   assert.strictEqual(newTextY(3, 20, 0), 0);
