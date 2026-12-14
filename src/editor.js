@@ -115,19 +115,20 @@ const closeEditor = () => {
 // Auto copy (a setting): leaving the window with unsaved markup copies it, as Copy would, so Esc won't ask (see `kept`).
 // Save and Print dialogs hold `busy`; a pending crop isn't markup yet. An open text or polygon goes in first, as for
 // Copy, and only then is checked: an empty or unchanged text, or a one-point polygon, leaves nothing to copy. Leaving
-// again while an Auto copy encodes queues another (see `run`).
+// again while an Auto copy encodes queues another (see `run`). A state Rust refused (`offered`: something newer was on
+// the clipboard) isn't tried again on a later focus loss, which would overwrite what another app copied since.
 onblur = async () => {
-  if (modal || (busy && busy !== 'autocopy') || !png || cropping() || (editing == null && poly == null && state() === saved)) return;
+  if (modal || (busy && busy !== 'autocopy') || !png || cropping() || (editing == null && poly == null && (state() === saved || state() === offered))) return;
   if (!(await invoke('settings'))[0].autoCopy) return;
   finishEdit();
   endPoly();
-  if (state() !== saved) run('autocopy');
+  if (state() !== saved && state() !== offered) run('autocopy');
 };
 
 // One action at a time: a second Save would open a second dialog, and encodes are heavy. A Copy pressed while one runs
 // waits its turn, so it exports what's on screen then instead of being dropped (filled boxes redact). Save/Print presses
 // while busy are dropped: a double-click on Save must not queue a second dialog.
-let busy = false, next = null;
+let busy = false, next = null, offered = null;
 async function run(key) {
   const act = ACTIONS[key];
   if (!act || !png) return;
@@ -138,12 +139,15 @@ async function run(key) {
   if (busy) { if (key === 'copy' || key === 'autocopy') next = key; return; }
   busy = key; // which one: focus lost during an Auto copy is the user leaving again, not our dialog
   $('status').textContent = 'Working…';
+  const at = state();
   try {
-    const at = state(), msg = await act(opts.format.value);
+    const msg = await act(opts.format.value);
     $('status').textContent = msg;
-    if (msg) { saved = at; if (key !== 'autocopy') kept = at; } // Save or Copy went through; a cancelled picker or Print says nothing
+    if (msg) { saved = at; offered = null; if (key !== 'autocopy') kept = at; } // Save or Copy went through; a cancelled picker or Print says nothing
+    else if (key === 'autocopy' && !next) offered = at; // refused: a newer copy won. Still unsaved (Esc asks), but not retried
     report();
   } catch (e) {
+    if (key === 'autocopy' && /busy/.test(e)) offered = at; // a busy clipboard is someone else writing it: same
     $('status').textContent = 'Failed: ' + (e.message ?? e); // Rust commands reject with a string
   } finally {
     busy = false;
@@ -571,14 +575,15 @@ const atInk = ev => { const [x, y] = at(ev); return [x + off.x, y + off.y]; };
 // Polygon / polyline: a click adds a point; a click on the first point closes it into a polygon; a double-click or Enter
 // finishes it open, a polyline; Backspace drops the last point; Esc cancels. Shift snaps the next edge to 45°. While
 // drawing, poly is its index and its last point follows the pointer; it goes into the history when it ends. Anything
-// else (a tool, Undo, Save...) finishes it open first.
+// else (a tool, Undo, Save...) finishes it open first. The Cloud tool draws one too, scalloped (`cloud`), when it is
+// clicked instead of dragged (see markDown).
 let poly = null, polyAt = 0;
 function polyClick(e) {
   const p = atInk(e), k = shot.naturalWidth / shot.clientWidth, near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 8 * k;
   if (poly == null) {
-    const st = styleOf('poly');
+    const st = styleOf(tool);
     cur = null;
-    poly = shapes.push({ type: 'poly', c: st.c, w: st.w * dpr, dpr, fill: st.fill, fc: st.fc, dn: st.dn, see: st.see || undefined, op: st.see && st.op, pts: [p, p], open: true }) - 1;
+    poly = shapes.push({ type: 'poly', cloud: tool === 'cloud' || undefined, c: st.c, w: st.w * dpr, dpr, fill: st.fill, fc: st.fc, dn: st.dn, see: st.see || undefined, op: st.see && st.op, pts: [p, p], open: true }) - 1;
   } else {
     const s = shapes[poly], pts = s.pts.slice(0, -1), q = e.shiftKey ? snap(pts.at(-1), p) : p;
     // The second press of a double-click lands on the point the first one added.
@@ -626,7 +631,7 @@ function markDown(e) {
   const p0 = atInk(e), h = e.target.closest('#pick') && e.target.dataset.h, hit = e.target.closest('#ink [data-i]'), hi = hit && +hit.dataset.i;
   const k = shot.naturalWidth / shot.clientWidth; // capture px per screen px, so drag thresholds don't change with zoom
   let i = cur, upd;
-  if (tool === 'poly' && (poly != null || !h)) {
+  if ((tool === 'poly' && (poly != null || !h)) || (tool === 'cloud' && poly != null)) { // or the Cloud tool placing points
     stage.onpointermove = stage.onpointerup = null;
     return polyClick(e);
   }
@@ -693,7 +698,7 @@ function markDown(e) {
     const b = bounds(shapes[i]);
     if (!['pen', 'hl', 'callout'].includes(tool) && b.r - b.l < 3 * k && b.b - b.t < 3 * k) {
       shapes.splice(i, 1); // a click, not a drag
-      return render();
+      return tool === 'cloud' ? polyClick(e) : render(); // Cloud: a click starts a free-form cloud, placed like a polygon
     }
     cur = i;
     if (tool === 'callout') startEdit(i);

@@ -62,6 +62,10 @@ Auto copy can't use `navigator.clipboard` (Chromium refuses once the document is
 "Document is not focused"), so the page encodes the PNG plus a CF_DIB and Rust writes both (`clip`).
 If anything was copied since the window lost focus (another app, or another editor left later whose
 smaller image encoded first), Rust writes nothing and the markup stays unsaved: the newer copy wins.
+That refused markup is not offered again on a later focus loss (it would overwrite what the other app
+copied); Esc still asks, and Copy or a further change copies it. Temporary (2026-12-13): each editor
+focus change and Auto copy decision is logged to `%TEMP%\justmark-autocopy.log` (`trace` in main.rs)
+to trace a report of overwritten clipboards; remove once settled.
 
 ## Brand (2026-10-13)
 
@@ -139,6 +143,11 @@ So mouse-up → editor visible ≈ 0.6–0.8 s. Regressions past ~1 s or idle pa
   A held run on a selected shape is one undo step. Left of −, a preview of the line itself shows the weight: the
   line's color, its screen thickness (the highlighter's 4×), up to 16 px.
 - **Callout tail stays drawn while its text is being typed** (built): the box and tail follow the editor live.
+- **Free-form cloud** (built 2026-12-13): the Cloud tool (C) still drags a box cloud; a click instead starts placing
+  points exactly as Polyline / Polygon does (first point closes, double-click or Enter ends it open, Backspace, Esc,
+  Shift). Stored as a `poly` with `cloud: true`: its edges are drawn as the box cloud's scallops, bulging outward
+  whichever way round it was clicked (an open one: to the left of its direction). Styled, filled and exported as a
+  polygon; style changes on a selected one go to the Poly tool's style.
 - **Polyline / Polygon (G)** (built; polyline 2026-10-13): click adds a point; clicking the first point closes it
   into a polygon (3+ points); double-click or Enter ends it open, a polyline (2+ points). Anything else that ends
   it (tool switch, Undo/Redo, Crop, Save/Copy/Print, Auto copy) ends it open too; too few points is dropped.

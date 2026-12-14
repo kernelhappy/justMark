@@ -91,9 +91,11 @@ Three double-click scripts. Only one copy of justMark can run at a time, and a r
 two force-quit any running justMark first (open editors close unsaved, as tray Quit does):
 
 - `promote.cmd` builds the installer, installs it silently (updating in place if it's already installed) and starts it.
+  It leaves a copy of the installer in `release/installers/` and of the exe in `release/builds/`.
 - `build-release.cmd` builds just the exe and starts it from `src-tauri/target/release`, for trying changes without
   touching the installed copy. A build under `target` leaves Start at login and the right-click entry pointing at the
-  installed copy. Quit it from the tray and start justMark from the Start menu to go back.
+  installed copy. Quit it from the tray and start justMark from the Start menu to go back. A copy of the exe goes to
+  `release/builds/`.
 - `release.cmd` builds the files to publish (exe, installer, portable zip) into `dist/<version>/`, keeping older
   versions. It installs nothing and quits only a dev copy running from `src-tauri/target/release`.
 

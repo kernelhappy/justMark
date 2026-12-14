@@ -3,7 +3,7 @@
 // Any but text, callout and hl may have see: true, drawn whole at opacity op (missing: 40%, like the highlighter): it covers nothing.
 // { type: 'rect'|'ellipse'|'cloud', c, w, fill, fc, dn, l, t, r, b }  fill: false, 'solid' (or true) or a PATTERNS key, in fc
 //   (missing: c); dn: pattern density
-// { type: 'poly', c, w, fill, fc, pts, open }  open: still being drawn (no fill, not closed)
+// { type: 'poly', c, w, fill, fc, pts, open, cloud }  open: still being drawn (no fill, not closed); cloud: scalloped edges
 // { type: 'text', c, fc, size, x, y, text, em }  em: the widest line's width per unit of size; fc: background, null = none
 // { type: 'callout', c, w, size, fc, tc, x, y, text, em, tip: [x, y] }  fc: box (missing: white, null: none), tc: text (missing: #111)
 export const LH = 1.25, PAD = 0.4; // line height and callout padding, in font sizes
@@ -96,16 +96,21 @@ export const pattern = (id, kind, color, u) => {
   return `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${w}" height="${h}" patternTransform="rotate(${r}) scale(${f(u)})" fill="${color}" color="${color}">${body}</pattern>`;
 };
 
-// Scallops of about d along each side, bulging outward (the path runs clockwise).
-function cloud({ l, t, r, b, w }, dpr) {
-  const c = [[l, t], [r, t], [r, b], [l, b], [l, t]], d = Math.max(w * 5, 12 * dpr);
-  let p = `M${f(l)} ${f(t)}`;
-  for (let i = 0; i < 4; i++) {
+// Scallops of about d along each side of the points' outline, bulging outward whichever way round the points run
+// (an open one has no outside: they bulge to the left of its direction).
+function scallops(pts, closed, w, dpr) {
+  const c = closed ? [...pts, pts[0]] : pts, d = Math.max(w * 5, 12 * dpr);
+  let area = 0; // shoelace: > 0 runs clockwise on screen (y grows downward)
+  if (closed) for (let i = 0; i < pts.length; i++) area += c[i][0] * c[i + 1][1] - c[i + 1][0] * c[i][1];
+  const sweep = area < 0 ? 0 : 1;
+  let p = `M${f(c[0][0])} ${f(c[0][1])}`;
+  for (let i = 0; i < c.length - 1; i++) {
     const [x0, y0] = c[i], [x1, y1] = c[i + 1], len = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(len / d)), rad = f(len / n / 2);
-    for (let k = 1; k <= n; k++) p += `A${rad} ${rad} 0 0 1 ${f(x0 + (x1 - x0) * k / n)} ${f(y0 + (y1 - y0) * k / n)}`;
+    for (let k = 1; k <= n; k++) p += `A${rad} ${rad} 0 0 ${sweep} ${f(x0 + (x1 - x0) * k / n)} ${f(y0 + (y1 - y0) * k / n)}`;
   }
-  return p + 'Z';
+  return closed ? p + 'Z' : p;
 }
+const cloud = ({ l, t, r, b, w }, dpr) => scallops([[l, t], [r, t], [r, b], [l, b]], true, w, dpr);
 
 // pad > 0 draws a pad-wider outline instead, for hit testing (a patterned fill is hit as a solid one). i: the shape's index,
 // naming its pattern (see defs).
@@ -131,7 +136,10 @@ function draw(s, pad = 0, dpr = 1, i = 0) {
       return line(`M${l} ${cy}A${rx} ${ry} 0 1 0 ${r} ${cy}A${rx} ${ry} 0 1 0 ${l} ${cy}Z`, '', fill);
     }
     case 'cloud': return line(cloud(s, dpr), '', fill);
-    case 'poly': return s.open ? line(path(s.pts)) : line(path(s.pts) + 'Z', '', fill);
+    case 'poly': {
+      const d = s.cloud ? scallops(s.pts, !s.open, s.w, dpr) : path(s.pts) + (s.open ? '' : 'Z');
+      return s.open ? line(d) : line(d, '', fill);
+    }
     case 'text': {
       if (pad) return `<path d="${rectD(bounds(s))}"/>`;
       const b = bounds(s), q = 0.15 * s.size; // a background reaches a little past the glyphs

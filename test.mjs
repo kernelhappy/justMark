@@ -577,6 +577,15 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert.strictEqual(shapes[0].l, 0, '1px jitter moved the selected shape');
   stage.onpointermove({ x: 20, y: 10 });
   assert.strictEqual(shapes[0].l, 10, 'a real drag should move it');
+  // Cloud tool: a drag makes the box cloud; a click hands over to the polygon placer for a free-form cloud.
+  const st = {}, sh = [], clicks = [], none = { closest: () => null };
+  const cd = new Function('stage', 'shapes', 'bounds', 'polyClick', 'newShape', `let cur = null, tool = 'cloud', poly = null, lastDown = 0, upd; const shot = { naturalWidth: 100, clientWidth: 100 };
+    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(
+    st, sh, bounds, e => clicks.push(e.x), p => ({ type: 'cloud', l: p[0], t: p[1], r: p[0], b: p[1] }));
+  cd({ x: 10, y: 10, timeStamp: 0, target: none }); st.onpointerup();
+  assert.deepStrictEqual([sh.length, clicks], [0, [10]], 'a Cloud click did not start a free-form cloud');
+  cd({ x: 10, y: 10, timeStamp: 0, target: none }); st.onpointermove({ x: 60, y: 50 }); st.onpointerup();
+  assert.deepStrictEqual([sh.map(s => [s.type, s.r, s.b]), clicks], [[['cloud', 60, 50]], [10]], 'a Cloud drag did not make the box cloud');
 }
 // A failed crop encode must say so in the status bar, not just end crop mode silently (bughunt editor-r1-9).
 {
@@ -667,7 +676,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   // after: the state once an open text or polygon goes in (finishEdit/endPoly).
   const blur = ({ modal = false, busy = false, crop = false, editing = null, poly = null, now = 'b', after = now, on = true }) => {
     const ran = [], fin = () => { now = after; };
-    const f = new Function('modal', 'busy', 'png', 'cropping', 'editing', 'poly', 'finishEdit', 'endPoly', 'state', 'saved', 'invoke', 'run',
+    const f = new Function('modal', 'busy', 'png', 'cropping', 'editing', 'poly', 'finishEdit', 'endPoly', 'state', 'saved', 'invoke', 'run', 'offered',
       `let onblur; ${src.match(/onblur = async [\s\S]*?\n\};/)[0]} return onblur;`)(
       modal, busy, {}, () => crop, editing, poly, fin, fin, () => now, 'a', async () => [{ autoCopy: on }], k => ran.push(k));
     return f().then(() => ran.join());
@@ -685,7 +694,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
   const sent = [];
   const [run, esc] = new Function('ACTIONS', 'png', '$', 'opts', 'finishEdit', 'state', 'cropping', 'invoke', 'editing', 'gesture',
-    `let busy = false, next = null, poly = null, cutting = false; ${src.match(/let saved = .*/)[0]} ${src.match(/let kept = [\s\S]*?\n/)[0]} ${src.match(/const report = .*/)[0]}
+    `let busy = false, next = null, offered = null, poly = null, cutting = false; ${src.match(/let saved = .*/)[0]} ${src.match(/let kept = [\s\S]*?\n/)[0]} ${src.match(/const report = .*/)[0]}
     ${src.match(/async function run\(key\) \{[\s\S]*?\n\}/)[0]} return [run, () => state() === saved];`)(
     { autocopy: async () => 'Copied as PNG', copy: async () => 'Copied as PNG' }, {}, () => ({}), { format: {} }, () => {},
     () => 'drawn', () => false, (c, a) => sent.push(a.d), null, false);
@@ -719,6 +728,19 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   await blur(); // left again with B
   release(); await tick(); await tick();
   assert.deepStrictEqual([clipboard, saved()], ['B', 'B'], 'a second focus loss during an Auto copy left the older markup on the clipboard');
+  // A copy Rust refused (another app copied after we left) is not tried again on a later focus loss with the same markup:
+  // that would overwrite what the other app copied. Changed markup is offered again.
+  screen = 'C';
+  release = null; left = seq; onblur(); await tick(); seq++; clipboard = 'other app'; release(); await tick(); await tick(); // other app copies mid-encode
+  assert.deepStrictEqual([clipboard, saved()], ['other app', 'B'], 'the newer copy must win and the markup stay unsaved');
+  await blur(); await tick();
+  assert.strictEqual(clipboard, 'other app', 'a refused Auto copy was retried on the next focus loss, over the other app\'s copy');
+  screen = 'D';
+  await blur(); await tick();
+  assert.strictEqual(clipboard, 'D', 'changed markup was not offered again');
+  screen = 'C'; // back to the refused state (Undo): the clipboard holds D, so C must go out
+  await blur(); await tick();
+  assert.strictEqual(clipboard, 'C', 'a state refused earlier stayed blocked after a later copy went through');
 }
 // Callout tail while typing: the live box (retext) keeps the edge facing the point as the text grows, and a callout right of it grows right.
 {
@@ -779,10 +801,10 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
 // Backspace drops a point; Esc cancels; Shift snaps.
 {
   const block = SRC.match(/let poly = null, polyAt = 0;[\s\S]*?\n\}\);/)[0];
-  const make = () => {
+  const make = (tool = 'poly') => {
     const shapes = [], log = [], stage = { addEventListener: (t, f) => { stage.move = f; } };
     const api = new Function('shapes', 'stage', 'shot', 'snap', 'render', 'commit', 'localStorage', 'atInk',
-      `let cur = null, gesture = false, dpr = 1, tool = 'poly'; ${STYLE_SRC} ${block}
+      `let cur = null, gesture = false, dpr = 1, tool = '${tool}'; ${STYLE_SRC} ${block}
       return { polyClick, endPoly, cancelPoly, dropPoint, get: () => ({ poly, cur }) };`)(
       shapes, stage, { naturalWidth: 100, clientWidth: 100 }, snap, () => {}, () => log.push('commit'), {}, e => [e.x, e.y]);
     return { shapes, log, stage, ...api, at: (x, y, t, o = {}) => api.polyClick({ x, y, timeStamp: t, ...o }) };
@@ -811,6 +833,14 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   assert.strictEqual(p.shapes[0].pts.length, 2);
   p.endPoly();
   assert.deepStrictEqual([p.shapes.length, p.log], [0, []], 'a 1-point polyline was kept');
+  // The Cloud tool's points make a scalloped polygon: arcs bulge outward whichever way round it was clicked.
+  p = make('cloud'); p.at(0, 0, 0); p.at(100, 0, 1000); p.at(100, 100, 2000);
+  assert.match(toSvg(p.shapes, { x: 0, y: 0, w: 9, h: 9 }), /d="M0 0A[^Z]*" fill="none"/, 'a cloud being drawn is not scalloped, or is closed');
+  p.at(1, 1, 3000);
+  assert.deepStrictEqual([p.shapes[0].cloud, p.shapes[0].type, p.shapes[0].open], [true, 'poly', undefined]);
+  const arcs = pts => toSvg([{ type: 'poly', cloud: true, c: 'red', w: 1, pts }], { x: 0, y: 0, w: 9, h: 9 }).match(/d="[^"]*"/)[0];
+  assert.match(arcs([[0, 0], [100, 0], [100, 100]]), /^d="M0 0(A[\d.]+ [\d.]+ 0 0 1 [\d.]+ [\d.]+)+Z"$/, 'clockwise cloud');
+  assert.match(arcs([[0, 0], [100, 100], [100, 0]]), /^d="M0 0(A[\d.]+ [\d.]+ 0 0 0 [\d.]+ [\d.]+)+Z"$/, 'a counter-clockwise cloud bulged inward');
   p = make(); p.at(0, 0, 0); p.at(50, 50, 1000); p.cancelPoly();
   assert.deepStrictEqual([p.shapes.length, p.get().poly], [0, null], 'Esc did not cancel');
   // Keys while drawing: Esc cancels, Enter closes, Backspace drops a point (not the selected shape).

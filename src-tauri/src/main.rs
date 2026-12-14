@@ -248,6 +248,22 @@ fn dirty(w: WebviewWindow, shots: State<Shots>, d: bool) {
     }
 }
 
+/// A line in %TEMP%\justmark-autocopy.log: each editor focus change and each Auto copy decision, with the clipboard's
+/// sequence number, to trace a report of Auto copy overwriting another app's copy (2026-12-13, not reproduced).
+// ponytail: temporary, and the file only grows (about 60 bytes a line). Remove this and its callers once settled.
+fn trace(line: String) {
+    use std::io::Write;
+    // SAFETY: fills the struct it is given; the other takes nothing and reads a counter.
+    let (t, seq) = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        (t, windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber())
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("justmark-autocopy.log")) {
+        let _ = writeln!(f, "{:02}-{:02} {:02}:{:02}:{:02}.{:03} seq {seq} {line}", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    }
+}
+
 /// Auto copy runs on focus loss, where the page's navigator.clipboard refuses ("Document is not focused"), so the page
 /// hands over what Copy would write, a PNG (its byte length in header `png`) followed by a CF_DIB, and it goes on the
 /// clipboard from here, owned by the editor window.
@@ -265,12 +281,16 @@ fn clip(w: WebviewWindow, shots: State<Shots>, req: Request<'_>) -> Result<bool,
     unsafe {
         // Another app can hold the clipboard for a moment.
         if !(0..20).any(|_| OpenClipboard(hwnd) != 0 || { sleep(Duration::from_millis(10)); false }) {
+            trace(format!("{} auto copy: clipboard busy", w.label()));
             return Err("the clipboard is busy".into());
         }
-        if shots.0.lock().unwrap().get(w.label()).is_none_or(|s| s.left != GetClipboardSequenceNumber()) {
+        let left = shots.0.lock().unwrap().get(w.label()).map(|s| s.left);
+        if left != Some(GetClipboardSequenceNumber()) {
             CloseClipboard();
+            trace(format!("{} auto copy refused: left at {left:?}", w.label()));
             return Ok(false);
         }
+        trace(format!("{} auto copy writes: left at {left:?}", w.label()));
         EmptyClipboard();
         const CF_DIB: u32 = 8;
         let png_format = RegisterClipboardFormatW(windows_sys::w!("PNG"));
@@ -997,12 +1017,14 @@ fn main() {
             WindowEvent::Focused(true) => {
                 if let Some(s) = w.state::<Shots>().0.lock().unwrap().get_mut(w.label()) {
                     s.used = seq();
+                    trace(format!("{} focus gained", w.label()));
                 }
             }
             WindowEvent::Focused(false) => {
                 if let Some(s) = w.state::<Shots>().0.lock().unwrap().get_mut(w.label()) {
                     // SAFETY: takes nothing, reads a counter.
                     s.left = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+                    trace(format!("{} focus lost", w.label()));
                 }
             }
             _ => {}
