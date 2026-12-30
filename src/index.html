@@ -194,6 +194,13 @@
   .box [data-h=ne], .box [data-h=sw] { cursor: nesw-resize; }
   #sel { outline: 1.5px solid #fff; box-shadow: 0 0 0 1000000px #000000a0; /* 100vmax fell short: a 32767px capture at 8x zoom is ~262000px */ cursor: move; }
   #sel i { border-color: #fff; background: #fff; }
+  #props[data-k~=multi] .g-multi { display: flex; gap: 6px; }
+  #arrange { display: flex; gap: 2px; }
+  #arrange button { min-width: 30px; padding: 0 5px; }
+  #arrange button:nth-child(3n+1) { margin-left: 6px; }
+  #arrange button:nth-child(3n+1)::before { content: ''; position: absolute; left: -5px; height: 18px; border-left: 1px solid var(--line); }
+  #selection > div { position: absolute; outline: 1.5px dashed var(--accent); pointer-events: none; }
+  #selection .marquee { outline-style: solid; background: color-mix(in srgb, var(--accent) 12%, transparent); }
   #pick { outline: 1.5px solid var(--accent); pointer-events: none; }
   #pick.ends { outline: none; }
   #pick i { pointer-events: auto; }
@@ -201,13 +208,45 @@
   /* Outside the shape, so a small one (Fit zoom) can still be grabbed inside to move it. */
   #pick [data-h*=n] { top: -12px; } #pick [data-h*=s] { bottom: -12px; } #pick [data-h*=w] { left: -12px; } #pick [data-h*=e] { right: -12px; }
   #edit { position: absolute; margin: 0; padding: 0; border: 0; outline: 1.5px solid var(--accent); border-radius: 2px; background: #fffc; resize: none; overflow: hidden; white-space: pre; field-sizing: content; min-width: 2ch; user-select: text; }
+  #effects canvas { position: absolute; pointer-events: none; }
+  #legend { position: relative; margin: -16px auto 16px; }
+  #legend input { position: absolute; box-sizing: border-box; right: 0; border: 0; padding: 0 4px; color: transparent; background: transparent; cursor: text; }
+  #legend input:hover { box-shadow: inset 0 0 0 2px var(--accent); }
+  #legend input:focus { background: var(--solid); color: var(--text); outline: 2px solid var(--accent); z-index: 1; min-height: 24px; }
+  #legendColor { cursor: pointer; width: 27px; height: 28px; border: 1px solid var(--line); padding: 1px; border-radius: 6px; }
+  #legend canvas { display: block; width: 100%; }
+  #props[data-k~=num] .g-num, #props[data-k~=fx] .g-fx { display: flex; gap: 5px; }
+  #props button[aria-pressed=true]:is([data-mode], #legendToggle) { background: var(--accent-soft); color: var(--accent); }
+  #strength { width: 95px; }
+  #description { border: 1px solid var(--accent); border-radius: 14px; background: var(--bg); color: var(--text); }
+  #description::backdrop { background: #0005; }
+  #description input { display: block; margin: 12px 0; padding: 8px; width: min(420px, 70vw); font: inherit; }
+  #description form { text-align: right; }
+  #description label { display: block; text-align: left; font-weight: 600; }
+  #description button:last-child { background: var(--accent); color: var(--bg); }
+  #props[data-k~=scan] .g-scan { display: flex; gap: 5px; }
+  [data-ocr][aria-pressed=true] { color: var(--accent); background: var(--accent-soft); }
+  #ocrBox { position: absolute; pointer-events: none; outline: 2px solid var(--accent); box-shadow: 0 0 0 100000px #0006; }
+  #ocrDialog { color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 20px; max-width: 90vw; }
+  #ocrDialog::backdrop { background: #0006; }
+  #ocrDialog h2 { margin: 0; font-size: 17px; }
+  #ocrScroll { max-height: 55vh; overflow: auto; }
+  #ocrGrid { border-collapse: collapse; }
+  #ocrGrid td { border: 1px solid var(--line); padding: 0; }
+  #ocrGrid input, #ocrText { background: var(--surface); font: inherit; color: inherit; border: 0; padding: 8px; }
+  #ocrGrid tr:first-child input { font-weight: 600; }
+  #ocrGrid input:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #ocrText { width: 55vw; height: 30vh; }
+  #ocrDialog footer { display: flex; justify-content: end; margin-top: 14px; gap: 8px; }
   #printshot { display: none; }
   @media print {
-    header, #bottom, #status, #savemenu, #sel, #pick, #edit { display: none !important; }
+    header, #bottom, #status, #savemenu, #sel, #pick, #selection, #edit { display: none !important; }
     body { background: none; padding: 0 !important; }
     #stage { margin: 0; box-shadow: none; }
     #shot, #printshot { width: var(--actual, auto) !important; max-width: 100%; }
-    .burned #stage { display: none; }
+    #stage, #legend, #description { display: none !important; }
+    #ocrDialog { display: none !important; }
+    body:not(.burned)::before { content: "Use justMark Print (Ctrl+P) to print the flattened screenshot."; }
     .burned #printshot { display: block; }
   }
 </style>
@@ -243,7 +282,7 @@
 
 <header id="tools">
   <div class="seg">
-    <button data-tool="select" data-key="V" aria-label="Select" data-tip=" · V&#10;Drag to move, handles resize, double-click text to edit, Del deletes" class="tip-l"><svg class="i"><use href="#i-select"/></svg></button>
+    <button data-tool="select" data-key="V" aria-label="Select" data-tip=" · V&#10;Shift+click or drag around objects to select several. Arrow keys move, Shift moves 10 px. Double-click text to edit." class="tip-l"><svg class="i"><use href="#i-select"/></svg></button>
     <button data-tool="hl" data-key="H" aria-label="Highlighter" data-tip=" · H&#10;Shift: straight, snapped to 45°" class="tip-l"><svg class="i"><use href="#i-hl"/></svg></button>
     <button data-tool="pen" data-key="P" aria-label="Pen" data-tip=" · P&#10;Shift: straight, snapped to 45°"><svg class="i"><use href="#i-pen"/></svg></button>
     <button data-tool="line" data-key="L" aria-label="Line" data-tip=" · L&#10;Shift: snap to 45°"><svg class="i"><use href="#i-line"/></svg></button>
@@ -253,6 +292,9 @@
     <button data-tool="cloud" data-key="C" aria-label="Cloud" data-tip=" · C&#10;Drag for a box. Or click to add points for a free shape: click the first point to close it; double-click or Enter ends it open"><svg class="i"><use href="#i-cloud"/></svg></button>
     <button data-tool="poly" data-key="G" aria-label="Polyline / Polygon" data-tip=" · G&#10;Click to add points. Click the first point to close a polygon; double-click or Enter ends an open polyline. Backspace drops a point, Esc cancels, Shift snaps to 45°"><svg class="i"><use href="#i-poly"/></svg></button>
     <button data-tool="text" data-key="T" aria-label="Text" data-tip=" · T&#10;Click to place; click away or Esc to finish"><svg class="i"><use href="#i-text"/></svg></button>
+    <button data-tool="scan" data-key="O" aria-label="Extract text" data-tip=" · O&#10;Choose text or table and drag over the screenshot. Uses Windows OCR locally."><svg class="i" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M8 9V7h8v2m-4-2v10m-2 0h4"/></svg></button>
+    <button data-tool="number" data-key="N" aria-label="Number" data-tip=" · N&#10;Click to number, drag from a point to add a leader. Double-click a number for its description."><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9l3-2v10m-3 0h6"/></svg></button>
+    <button data-tool="effect" data-key="M" aria-label="Obscure" data-tip=" · M&#10;Redact, pixelate or blur. Use Redact for sensitive information."><svg class="i" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M3 12h18" stroke-width="6"/></svg></button>
     <button data-tool="callout" data-key="B" aria-label="Callout" data-tip=" · B&#10;Drag from the point to where the text goes"><svg class="i"><use href="#i-callout"/></svg></button>
   </div>
   <span class="sep"></span>
@@ -261,7 +303,7 @@
   <button data-cmd="undo" aria-label="Undo" data-tip=" · Ctrl+Z"><svg class="i"><use href="#i-undo"/></svg></button>
   <button data-cmd="redo" aria-label="Redo" data-tip=" · Ctrl+Y"><svg class="i"><use href="#i-redo"/></svg></button>
   <span class="sep"></span>
-  <button class="btn" data-act="copy" aria-label="Copy" data-tip=" as PNG · Ctrl+C&#10;Markup included" ><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>
+  <button class="btn" data-act="copy" aria-label="Copy" data-tip=" full PNG with markup&#10;Ctrl+C copies objects when selected with V" ><svg class="i"><use href="#i-copy"/></svg><span>Copy</span></button>
   <div class="split">
     <button class="btn primary tip-r" data-act="save" aria-label="Save" data-tip=" · Ctrl+S"><svg class="i"><use href="#i-save"/></svg><span>Save</span><span id="fmtlabel">PNG</span></button>
     <button class="primary tip-r" popovertarget="savemenu" aria-label="Format, quality and Print" data-tip=""><svg class="i"><use href="#i-down"/></svg></button>
@@ -291,6 +333,11 @@
 
 <div id="bottom">
   <div id="props" class="pill" data-k="">
+    <div class="g g-scan" id="ocrModes">
+      <span class="hint">Drag over the screenshot</span>
+      <button data-ocr="text" aria-pressed="true">Copy text</button>
+      <button data-ocr="table" aria-pressed="false">Review table</button>
+    </div>
     <div class="g g-crop">
       <span class="hint">Drag to choose the area to keep</span>
       <button id="cropreset" class="btn tip-up" aria-label="Reset" data-tip="&#10;The box becomes the whole capture">Reset</button>
@@ -342,6 +389,33 @@
       <span id="tsize"></span>
       <button data-step="size" data-d="1" aria-label="Larger text" data-tip="&#10;Hold to repeat" class="tip-up aa" style="font-size:16px">A</button>
     </div>
+    <div class="g g-num" id="numbers">
+      <button id="describe">Description</button>
+      <button id="legendToggle" aria-pressed="false" title="Include a table below this screenshot">Legend</button>
+      <input id="legendColor" type="color" value="#ffffff" title="Legend background" aria-label="Legend background" hidden>
+      <button id="copyLegend" title="Copy numbered descriptions as text">Copy list</button>
+    </div>
+    <div class="g g-fx" id="modes">
+      <button data-mode="redact" title="Opaque mask for confidential content">Redact</button>
+      <button data-mode="pixelate" title="Visual effect only">Pixelate</button>
+      <button data-mode="blur" title="Visual effect only">Blur</button>
+      <input type="range" id="strength" min="2" max="36" aria-label="Effect strength">
+    </div>
+    <div id="multi" class="g g-multi">
+      <span id="count"></span>
+      <button id="group" title="Ctrl+G">Group</button>
+      <button id="ungroup" title="Ctrl+Shift+G">Ungroup</button>
+      <div id="arrange" role="group" aria-label="Align or distribute">
+        <button data-align="x-start" aria-label="Align left" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g><path d="M4 3v18"/><path stroke="none" fill="currentColor" d="M7 5h14v5H7zM7 14h9v5H7z"/></g></svg></button>
+        <button data-align="x-center" aria-label="Center horizontally" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g><path d="M12 2v20"/><path stroke="none" fill="currentColor" d="M3 5h18v5H3zM6 14h12v5H6z"/></g></svg></button>
+        <button data-align="x-end" aria-label="Align right" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g><path d="M20 3v18"/><path stroke="none" fill="currentColor" d="M3 5h14v5H3zM8 14h9v5H8z"/></g></svg></button>
+        <button data-align="y-start" aria-label="Align top" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g transform="matrix(0 1 1 0 0 0)"><path d="M4 3v18"/><path stroke="none" fill="currentColor" d="M7 5h14v5H7zM7 14h9v5H7z"/></g></svg></button>
+        <button data-align="y-center" aria-label="Center vertically" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g transform="matrix(0 1 1 0 0 0)"><path d="M12 2v20"/><path stroke="none" fill="currentColor" d="M3 5h18v5H3zM6 14h12v5H6z"/></g></svg></button>
+        <button data-align="y-end" aria-label="Align bottom" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g transform="matrix(0 1 1 0 0 0)"><path d="M20 3v18"/><path stroke="none" fill="currentColor" d="M3 5h14v5H3zM8 14h9v5H8z"/></g></svg></button>
+        <button data-align="x-space" aria-label="Distribute horizontally" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g><path d="M3 3v18M21 3v18"/><path stroke="none" fill="currentColor" d="M6 6h3v12H6zM12 4h6v16h-6z"/></g></svg></button>
+        <button data-align="y-space" aria-label="Distribute vertically" data-tip="" class="tip-up"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><g transform="matrix(0 1 1 0 0 0)"><path d="M3 3v18M21 3v18"/><path stroke="none" fill="currentColor" d="M6 6h3v12H6zM12 4h6v16h-6z"/></g></svg></button>
+      </div>
+    </div>
     <div class="g g-d">
       <button data-cmd="del" data-del aria-label="Delete" data-tip=" · Del" class="tip-up"><svg class="i"><use href="#i-trash"/></svg></button>
     </div>
@@ -357,7 +431,27 @@
 </div>
 <div id="status" role="status"></div>
 
-<div id="stage" data-tool="select"><img id="shot" alt="Screenshot"><div id="ink"></div><div id="sel" class="box" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i></div><div id="pick" class="box" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i><i data-h="0"></i><i data-h="1"></i><i data-h="tip"></i></div><textarea id="edit" hidden spellcheck="false"></textarea></div>
+<div id="stage" data-tool="select"><img id="shot" alt="Screenshot"><div id="effects"></div><div id="ink"></div><div id="sel" class="box" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i></div><div id="selection"></div><div id="ocrBox" hidden></div><div id="pick" class="box" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i><i data-h="0"></i><i data-h="1"></i><i data-h="tip"></i></div><textarea id="edit" hidden spellcheck="false"></textarea></div>
+<div id="legend" hidden></div>
+<dialog id="ocrDialog" aria-labelledby="ocrTitle" aria-describedby="ocrMessage">
+  <h2 id="ocrTitle"></h2>
+  <p id="ocrMessage" role="status"></p>
+  <div id="ocrScroll">
+    <table id="ocrGrid" hidden aria-label="Recognized cells"></table>
+    <textarea id="ocrText" hidden aria-label="Recognized text"></textarea>
+  </div>
+  <footer>
+    <button id="ocrCancel" class="btn">Cancel</button>
+    <button id="ocrCopy" class="btn primary" hidden>Copy table</button>
+  </footer>
+</dialog>
+<dialog id="description">
+  <form method="dialog">
+    <label>Numbered callout description<input id="caption" maxlength="500" autocomplete="off"></label>
+    <button type="button" id="cancelCaption">Cancel</button>
+    <button value="save">Apply</button>
+  </form>
+</dialog>
 <img id="printshot" alt="">
 <!-- A page that breaks before it asks to be shown would sit hidden until Rust's 10 s watchdog: show it at once (editor.js clears this when it shows). -->
 <script>onerror = onunhandledrejection = () => (onerror = onunhandledrejection = null, __TAURI__.core.invoke('ready', { img: [0, 0], chrome: [0, 0], min: [960, 480] }));</script>

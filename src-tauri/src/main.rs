@@ -5,6 +5,16 @@ macro_rules! log {
     ($($t:tt)*) => {{ use std::io::Write; let _ = writeln!(std::io::stderr(), $($t)*); }};
 }
 
+mod ocr;
+
+#[tauri::command]
+async fn extract_text(req: Request<'_>) -> Result<String, String> {
+    let InvokeBody::Raw(bytes) = req.body() else { return Err("Missing OCR selection.".into()) };
+    let table = req.headers().get("mode").is_some_and(|v| v == "table");
+    let data = bytes.clone();
+    blocking(move || ocr::recognize(&data, table)).await?
+}
+
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     collections::HashMap,
@@ -1010,7 +1020,7 @@ fn main() {
                 .build(),
         )
         .manage(Shots::default())
-        .invoke_handler(tauri::generate_handler![shot, ready, save, close, dirty, clip, settings, set_settings, login])
+        .invoke_handler(tauri::generate_handler![extract_text, shot, ready, save, close, dirty, clip, settings, set_settings, login])
         .on_window_event(|w, e| match e {
             WindowEvent::Destroyed => drop(w.state::<Shots>().0.lock().unwrap().remove(w.label())),
             // The last-focused editor is where a snip goes when it doesn't get a new window.

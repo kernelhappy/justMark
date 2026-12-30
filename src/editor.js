@@ -1,3 +1,6 @@
+import { regionFor, setupOcr } from './ocr.js';
+import { effects, entries, legendCanvas } from './layers.js';
+import { units, arrange, duplicate } from './selection.js';
 import { canvasToPdf, toDib } from './pdf.js';
 import { toSvg, pattern, bounds, handles, move, resize, dragEdges, snap, nextSize, clean, isReload, editBox, LH, PAD, clearScroll, newTextY, retext } from './markup.js';
 
@@ -32,24 +35,37 @@ let toast;
 new MutationObserver(() => {
   clearTimeout(toast);
   status.classList.remove('off');
-  if (/^(Saved|Copied)/.test(status.textContent)) toast = setTimeout(() => status.classList.add('off'), 2500);
+  if (/^(Saved|Copied|Cut)/.test(status.textContent)) toast = setTimeout(() => status.classList.add('off'), 2500);
 }).observe(status, { childList: true });
 status.onclick = () => status.classList.add('off');
 
-async function encode(fmt) {
+async function encode(fmt, region) {
   // Snapshot now: a crop or undo landing mid-encode must not pair this image with another offset (filled boxes redact).
-  const png0 = png, o = off, sh = shapes.slice();
-  if (fmt === 'png' && !sh.length) return png0;
+  const png0 = png, o = off, sh = shapes.slice(), includeLegend = !region && sh.length && legend;
+  if (!region && fmt === 'png' && !sh.length) return png0;
   const quality = +opts.quality.value;
-  const img = await createImageBitmap(png0), c = new OffscreenCanvas(img.width, img.height), ctx = c.getContext('2d', { willReadFrequently: true });
+  const img = await createImageBitmap(png0);
+  const view = { ...o, w: img.width, h: img.height };
+  const table = includeLegend && legendCanvas(entries(sh, view), img.width, includeLegend);
+  const c = new OffscreenCanvas(region?.w ?? img.width, region?.h ?? (img.height + (table?.height || 0))), ctx = c.getContext('2d', { willReadFrequently: true });
   // JPG and PDF (JPEG pages) have no alpha: flatten a transparent PNG onto white, or its clear areas encode as black.
-  if (fmt !== 'png') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, img.width, img.height); }
+  if (fmt !== 'png' || region) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); }
+  // OCR shares the export compositor. Clip to image pixels before upscaling.
+  if (region) ctx.translate(-region.l, -region.t);
   ctx.drawImage(img, 0, 0);
+  if (table) ctx.drawImage(table, 0, img.height);
   if (sh.length) {
-    const ink = new Image(), url = URL.createObjectURL(new Blob([toSvg(sh, { ...o, w: img.width, h: img.height }, 0, dpr)], { type: 'image/svg+xml' }));
+    for (const { canvas, x, y } of effects(img, sh, view)) ctx.drawImage(canvas, x, y);
+    const ink = new Image(), url = URL.createObjectURL(new Blob([toSvg(sh, view, 0, dpr)], { type: 'image/svg+xml' }));
     ink.src = url;
     await ink.decode().finally(() => URL.revokeObjectURL(url));
     ctx.drawImage(ink, 0, 0);
+  }
+  img.close?.();
+  if (region?.scale === 2) {
+    const enlarged = new OffscreenCanvas(c.width * 2, c.height * 2);
+    enlarged.getContext('2d').drawImage(c, 0, 0, enlarged.width, enlarged.height);
+    return enlarged.convertToBlob({ type: 'image/png' });
   }
   return fmt === 'png' ? c.convertToBlob({ type: 'image/png' }) : fmt === 'jpg' ? c.convertToBlob({ type: 'image/jpeg', quality }) : canvasToPdf(c, quality);
 }
@@ -80,18 +96,21 @@ const ACTIONS = {
     return await invoke('clip', body, { headers: { png: String(a.length) } }) ? 'Copied as PNG' : '';
   },
   // Prints the encoded image, so the markup is burned in (a filled box must not leave the pixels under it in a PDF).
-  // ponytail: Chrome's own menu Print can't wait for the encode and still prints the live #shot + #ink pair.
+  // Print CSS only exposes the flattened image, including for browser-initiated printing.
   async print() {
     const url = URL.createObjectURL(await encode('png')), p = $('printshot');
     p.src = url;
-    await p.decode();
-    // Size from this image, not body's --actual: a crop can swap #shot (and --actual) while the encode runs.
-    p.style.setProperty('--actual', p.naturalWidth / devicePixelRatio + 'px');
-    document.body.classList.add('burned');
-    // print() blocks until the dialog closes, and returns at once when blocked by policy or throttled (no afterprint),
-    // so clean up on return: a lingering .burned would make a later menu Print use this stale image.
-    print();
-    document.body.classList.remove('burned'); p.removeAttribute('src'); URL.revokeObjectURL(url);
+    try {
+      await p.decode();
+      // A crop can swap #shot while encoding. Size from the flattened image.
+      p.style.setProperty('--actual', p.naturalWidth / devicePixelRatio + 'px');
+      document.body.classList.add('burned');
+      print();
+    } finally {
+      document.body.classList.remove('burned');
+      p.removeAttribute('src');
+      URL.revokeObjectURL(url);
+    }
     return '';
   },
 };
@@ -103,8 +122,8 @@ let saved = '[[],null]';
 // editor with unsaved work doesn't take the next snip, and Max windows closes others first. An Auto copy fires
 // whenever focus leaves (a new snip too), so it lets Esc close without asking but doesn't make the window disposable.
 // A text being typed or a stroke being drawn isn't in the history yet but counts.
-let kept = saved, reported = false;
-const report = () => { const d = editing != null || gesture || poly != null || cutting || state() !== kept; if (d !== reported) invoke('dirty', { d: reported = d }); };
+let kept = saved, reported = false, typingLegend = false;
+const report = () => { const d = typingLegend || editing != null || gesture || poly != null || cutting || state() !== kept; if (d !== reported) invoke('dirty', { d: reported = d }); };
 // While set, focus loss is our own dialog's (or the window closing), not the user leaving: no Auto copy.
 let modal = false;
 const closeEditor = () => {
@@ -166,9 +185,10 @@ let zoom = 'fit', scale = 1;
 function applyZoom() {
   const w = shot.naturalWidth / devicePixelRatio, h = shot.naturalHeight / devicePixelRatio;
   if (!w) return;
+  const tableHeight = ($('legend').firstElementChild?.height || 0) / devicePixelRatio;
   const cw = document.documentElement.clientWidth, fitW = Math.min(1, (cw - 32) / w);
   // A window smaller than the chrome would give a zero or negative fit; floor it at the zoom-out limit.
-  scale = Math.max(0.05, zoom === 'fit' ? Math.min(fitW, (innerHeight - header.offsetHeight - 104) / h) : zoom === 'width' ? fitW : zoom);
+  scale = Math.max(0.05, zoom === 'fit' ? Math.min(fitW, (innerHeight - header.offsetHeight - 104) / (h + tableHeight)) : zoom === 'width' ? fitW : zoom);
   shot.style.width = w * scale + 'px';
   document.body.style.setProperty('--actual', w + 'px'); // print at Actual size, not one CSS px per image pixel
   // Fit can drop the old layout's vertical scrollbar, which fires no resize: measure again without it (only on widening, so it can't loop).
@@ -289,7 +309,7 @@ $('crop').onclick = () => {
   if (cropping()) return applyCrop();
   finishEdit();
   endPoly();
-  cur = null;
+  selectIds([]);
   render();
   stage.classList.add('cropping');
   $('crop').setAttribute('aria-pressed', true);
@@ -321,12 +341,14 @@ function cropDown(e) {
 // Widths and text sizes are picked in screen pixels and stored in capture pixels: times dpr, which follows browser zoom and the monitor.
 let dpr = devicePixelRatio;
 // What the style dock offers per shape type or tool (see render).
-const KINDS = { select: '', hl: 'c w', pen: 'c w o', line: 'c w o', arrow: 'c w o', rect: 'c w f o', ellipse: 'c w f o', cloud: 'c w f o', poly: 'c w f o', text: 'c s', callout: 'c w s' };
+const KINDS = { scan: 'scan', number: 'c s num', effect: 'fx', select: '', hl: 'c w', pen: 'c w o', line: 'c w o', arrow: 'c w o', rect: 'c w f o', ellipse: 'c w f o', cloud: 'c w f o', poly: 'c w f o', text: 'c s', callout: 'c w s' };
 let shapes = [], hist = ['[[],null]'], step = 0, off = { x: 0, y: 0 }, tool = 'select', cur = null, editing = null, lastDown = 0, gesture = false;
 // Each tool's style, in screen pixels, for its next shape. Kept in localStorage (shared by every editor window, like Save's
 // format), one key per tool so two windows restyling different tools don't overwrite each other.
 const RED = '#e53935', STYLES = {
   // see: see-through (covers nothing), at opacity op.
+  number: { c: RED, size: 16, w: 2 },
+  effect: { mode: 'redact', strength: 12, c: '#000000' },
   hl: { c: '#fdd835', w: 4 }, pen: { c: RED, w: 4, see: false, op: 0.4 }, line: { c: RED, w: 4, see: false, op: 0.4 }, arrow: { c: RED, w: 4, see: false, op: 0.4 },
   // fill: false or what it is (see FILLS); last: what Fill's button turns on; dn: pattern density.
   rect: { c: RED, w: 4, fill: false, last: 'solid', dn: 1, see: false, op: 0.4 }, ellipse: { c: RED, w: 4, fill: false, last: 'solid', dn: 1, see: false, op: 0.4 },
@@ -364,6 +386,188 @@ const measure = new OffscreenCanvas(1, 1).getContext('2d');
 measure.font = '600 100px system-ui, sans-serif';
 const emOf = text => text.split('\n').reduce((m, l) => Math.max(m, measure.measureText(l).width), 0) / 100;
 
+// Keep single-shape editing and resize handles separate from multi-selection.
+let many = [], legend = false, clipboard = [], pasteCount = 0, groupId = 0;
+const selected = () => cur == null ? many : [cur];
+function selectIds(ids) {
+  cur = ids.length === 1 ? ids[0] : null;
+  many = ids.length > 1 ? ids : [];
+}
+function outline(b, marquee = false) {
+  const el = document.createElement('div');
+  if (marquee) el.className = 'marquee';
+  place(el, b, off);
+  $('selection').append(el);
+}
+function renderSelection() {
+  $('selection').replaceChildren();
+  if (!many.length) return;
+  const items = units(shapes, many);
+  for (const u of items) outline(u);
+  $('count').textContent = items.length === 1 ? 'Group (' + many.length + ')' : items.length + ' selected';
+  $('group').hidden = items.length < 2;
+  $('ungroup').hidden = !items.some(u => u.ids.length > 1);
+  const count = items.length === 1 ? many.length : items.length;
+  for (const button of $('arrange').querySelectorAll('[data-align$="-space"]')) button.disabled = count < 3;
+}
+function regroup(split) {
+  if (!many.length || gesture) return;
+  if (!split && units(shapes, many).length === 1) return;
+  const group = split ? undefined : ++groupId;
+  for (const i of many) {
+    const { group: old, ...shape } = shapes[i];
+    shapes[i] = split ? shape : { ...shape, group };
+  }
+  commit();
+}
+$('multi').onclick = e => e.stopPropagation();
+$('group').onclick = () => regroup(false);
+$('ungroup').onclick = () => regroup(true);
+$('arrange').onclick = ({ target }) => {
+  const command = target.closest('button')?.dataset.align;
+  if (gesture || !many.length || !command) return;
+  // A lone group aligns its members. In a larger selection each group moves intact.
+  const items = units(shapes, many);
+  arrange(shapes, items.length === 1 ? units(shapes, many, true) : items, command);
+  commit();
+};
+function copyObjects(cut) {
+  clipboard = selected().slice().sort((a, b) => a - b).map(i => structuredClone(shapes[i]));
+  pasteCount = 0;
+  if (cut) remove();
+  status.textContent = (cut ? 'Cut' : 'Copied') + ' for paste in this window';
+}
+function pasteObjects() {
+  const copies = duplicate(clipboard, 10 * ++pasteCount, () => ++groupId);
+  tool = stage.dataset.tool = 'select';
+  selectIds(copies.map(s => shapes.push(s) - 1));
+  commit();
+}
+
+const viewport = () => ({ ...off, w: shot.naturalWidth, h: shot.naturalHeight });
+let effectsKey, tableKey;
+function renderLayers() {
+  const v = viewport(), fx = shapes.filter(s => s.type === 'effect');
+  const key = JSON.stringify([shot.src, v, fx]);
+  if (key !== effectsKey && !swapping) {
+    const tiles = effects(shot, fx, v);
+    $('effects').replaceChildren(...tiles.map(({ canvas, x, y }) => {
+      place(canvas, { l: x, t: y, r: x + canvas.width, b: y + canvas.height });
+      return canvas;
+    }));
+    effectsKey = key;
+  }
+  const rows = legend ? entries(shapes.map((s, index) => s.type === 'number' ? { ...s, index } : s), v) : [];
+  const next = JSON.stringify([v.w, legend, rows.map(s => [s.index, s.c, s.description])]);
+  const panel = $('legend');
+  if (next !== tableKey) {
+    const before = panel.firstElementChild?.height || 0;
+    if (!rows.length) panel.replaceChildren();
+    else {
+      const layout = [];
+      const canvas = legendCanvas(rows, v.w, legend, layout);
+      if (panel.firstChild) panel.firstChild.replaceWith(canvas);
+      else panel.append(canvas);
+      // Retain the fields across redraws so Tab and clicks between rows keep focus.
+      while (panel.childElementCount > rows.length + 1) panel.lastChild.remove();
+      rows.forEach((row, i) => {
+        const input = panel.children[i + 1] ?? addLegendField(panel);
+        input.dataset.index = row.index;
+        input.setAttribute('aria-label', 'Description for number ' + row.n);
+        if (input !== document.activeElement) input.value = row.description;
+        const { left, top, rowHeight } = layout[i];
+        Object.assign(input.style, { left: left / v.w * 100 + '%', top: top / canvas.height * 100 + '%', height: rowHeight / canvas.height * 100 + '%' });
+      });
+    }
+    tableKey = next;
+    if (zoom === 'fit' && before !== (panel.firstElementChild?.height || 0)) requestAnimationFrame(applyZoom);
+  }
+  panel.hidden = !rows.length;
+  panel.style.width = shot.style.width;
+}
+
+function addLegendField(panel) {
+  const input = document.createElement('input');
+  input.maxLength = 500;
+  input.title = 'Edit description';
+  input.onfocus = () => {
+    if (poly != null) endPoly();
+    input.select();
+  };
+  input.oninput = () => { typingLegend = true; report(); };
+  input.onblur = () => {
+    const i = +input.dataset.index, s = shapes[i];
+    typingLegend = false;
+    const description = clean(input.value).trim();
+    if (s?.type === 'number' && description !== s.description) {
+      shapes[i] = { ...s, description };
+      commit();
+    } else report();
+  };
+  input.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') input.value = shapes[input.dataset.index].description;
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      input.blur();
+    }
+  });
+  panel.append(input);
+  return input;
+}
+
+// The toolbar normally prevents focus changes to keep text annotations open.
+addEventListener('pointerdown', e => {
+  const field = document.activeElement;
+  if (field?.parentElement === $('legend') && field !== e.target) field.blur();
+}, true);
+
+function describe(i) {
+  const dialog = $('description'), caption = $('caption');
+  caption.value = shapes[i].description;
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    modal = false;
+    if (dialog.returnValue !== 'save') return;
+    shapes[i] = { ...shapes[i], description: clean(caption.value).trim() };
+    commit();
+  };
+  modal = true;
+  dialog.showModal();
+  caption.select();
+}
+$('cancelCaption').onclick = () => $('description').close();
+$('describe').onclick = () => { if (!gesture && shapes[cur]?.type === 'number') describe(cur); };
+$('legendToggle').onclick = () => {
+  if (gesture) return;
+  legend = legend ? false : $('legendColor').value;
+  if (shapes.some(s => s.type === 'number')) commit();
+  else render();
+};
+$('legendColor').onchange = ({ target }) => {
+  if (gesture || !legend) return;
+  legend = target.value;
+  if (shapes.some(s => s.type === 'number')) commit();
+  else render();
+};
+$('copyLegend').onclick = async () => {
+  const rows = entries(shapes, viewport()), at = state();
+  try {
+    await navigator.clipboard.writeText(rows.map(s => s.n + '. ' + s.description).join('\n'));
+    // Auto copy on focus loss would replace the list as soon as the user switched apps.
+    offered = at;
+    status.textContent = 'Copied legend';
+  } catch (error) { status.textContent = error.message; }
+};
+$('modes').onclick = ({ target }) => {
+  if (gesture || !target.dataset.mode) return;
+  // Switching tools for the next rectangle must never weaken an existing mask.
+  if (tool === 'effect') selectIds([]);
+  restyle({ mode: target.dataset.mode });
+};
+$('strength').oninput = ({ target }) => restyle({ strength: +target.value }, true);
+$('strength').onchange = () => commit();
+
 function render() {
   const W = shot.naturalWidth;
   if (!W) return;
@@ -377,6 +581,8 @@ function render() {
   ink.innerHTML = toSvg(drawn, { ...off, w: W, h: shot.naturalHeight }, 12 * W / shot.clientWidth, dpr);
   // The editor shows the text being typed: hide the drawn text (a callout's box and tail, a text's background stay).
   if (editing != null) ink.querySelector(`[data-i="${editing}"]${shapes[editing].tip || shapes[editing].fc ? ' > text' : ''}`).style.visibility = 'hidden';
+  renderLayers();
+  renderSelection();
   const s = shapes[cur];
   pickBox.hidden = !s || editing != null;
   if (!pickBox.hidden) {
@@ -392,7 +598,7 @@ function render() {
   const now = styleNow(s), t = kindOf(s), key = keyOf(t), tg = TARGETS[t] ?? {}, color = colorOf(now, t, key);
   for (const b of document.querySelectorAll('[data-tool], [data-c], [data-fill], [data-see], [data-cmd]')) {
     const d = b.dataset;
-    if (d.cmd) b.disabled = d.cmd === 'undo' ? !step : d.cmd === 'redo' ? step === hist.length - 1 : !s;
+    if (d.cmd) b.disabled = d.cmd === 'undo' ? !step : d.cmd === 'redo' ? step === hist.length - 1 : !s && !many.length;
     else b.setAttribute('aria-pressed', d.tool ? d.tool === tool : d.c ? (d.c === 'none' ? null : d.c) === color : 'see' in d ? !!now.see : !!now.fill);
   }
   // The target picker shows each target's color; the none swatch is only for a fill.
@@ -413,14 +619,27 @@ function render() {
   // The weight shows as the line itself: its color, and its thickness on screen (a highlighter draws 4×), up to 16 px.
   Object.assign($('wprev').style, { height: Math.max(1, Math.min(16, Math.round(now.w * (t === 'hl' ? 4 : 1)))) + 'px', background: now.c });
   // The dock shows only what applies to the selected shape, else to the tool: c(olor) w(idth) f(ill) s(ize) d(elete). Empty hides it.
-  $('props').dataset.k = (KINDS[t] + (s ? ' d' : '')).trim();
+  for (const b of $('props').querySelectorAll('[data-step="size"]')) {
+    const direction = b.dataset.d === '1' ? 'Larger' : 'Smaller';
+    b.setAttribute('aria-label', direction + (t === 'number' ? ' number' : ' text'));
+  }
+  $('describe').hidden = s?.type !== 'number';
+  $('legendToggle').setAttribute('aria-pressed', !!legend);
+  $('legendColor').hidden = !legend;
+  if (legend) $('legendColor').value = legend;
+  $('copyLegend').disabled = t !== 'number' || !entries(shapes, viewport()).length;
+  for (const b of $('modes').querySelectorAll('button')) b.setAttribute('aria-pressed', now.mode === b.dataset.mode);
+  $('strength').hidden = now.mode === 'redact';
+  $('strength').value = now.strength ?? 12;
+  const colors = t === 'effect' && now.mode === 'redact' ? ' c' : '';
+  $('props').dataset.k = many.length ? 'multi d' : (KINDS[t] + colors + (s ? ' d' : '')).trim();
   $('tsize').textContent = now.size ? Math.round(now.size) : '';
   $('wval').textContent = now.w ? Math.round(now.w) : '';
   report();
 }
-// Each history step is [shapes, crop].
+// Each history step is [shapes, crop, optional legend background].
 function commit() {
-  const j = JSON.stringify([shapes, crop]);
+  const j = JSON.stringify(legend ? [shapes, crop, legend] : [shapes, crop]);
   if (j !== hist[step]) {
     hist.length = ++step;
     hist.push(j);
@@ -430,22 +649,23 @@ function commit() {
 function go(d) {
   if (cutting || !hist[step + d]) return; // an applied crop still encoding: its commit would cut the history from the undone step
   step += d;
-  [shapes, crop] = JSON.parse(hist[step]);
-  cur = null;
+  [shapes, crop, legend = false] = JSON.parse(hist[step]);
+  selectIds([]);
   showCrop(); // every crop in the history was applied here, so its image is in crops
   render();
 }
 function remove() {
-  if (cur == null) return;
-  shapes.splice(cur, 1);
-  cur = null;
+  const ids = new Set(selected());
+  if (!ids.size) return;
+  shapes = shapes.filter((_, i) => !ids.has(i));
+  selectIds([]);
   commit();
 }
 // No browser menu (Back, Reload, Save as…); the text editor keeps its cut/copy/paste menu.
-oncontextmenu = e => e.target === edit || e.preventDefault();
+oncontextmenu = e => e.target === edit || e.target.closest('#ocrDialog, #legend input') || e.preventDefault();
 // A press must not blur an open text editor: finishEdit would delete an empty new text before the click lands.
 // Sliders keep theirs: without it they can't be dragged.
-$('tools').onmousedown = $('props').onmousedown = $('zoombar').onmousedown = $('savemenu').onmousedown = $('fillmenu').onmousedown = $('seemenu').onmousedown = $('status').onmousedown = e => e.target?.type === 'range' || e.preventDefault();
+$('tools').onmousedown = $('props').onmousedown = $('zoombar').onmousedown = $('savemenu').onmousedown = $('fillmenu').onmousedown = $('seemenu').onmousedown = $('status').onmousedown = e => e.target?.type === 'color' || e.target?.type === 'range' || e.preventDefault();
 // Fill's menu, with a preview of each fill in the text color.
 $('fks').innerHTML = FILLS.map(([k, n]) => `<button data-fk="${k}" aria-label="${n}" data-tip="" class="tip-up"><svg viewBox="0 0 20 20">${
   k === 'none' ? '<rect x=".5" y=".5" width="19" height="19" rx="3" fill="none" stroke="currentColor" stroke-opacity=".35"/><path d="M4 16 16 4" stroke="var(--danger)" stroke-width="1.5"/>'
@@ -474,7 +694,7 @@ $('tools').onclick = $('props').onclick = ({ target, detail }) => {
   if (d.tool) {
     if (cropping()) endCrop();
     tool = stage.dataset.tool = d.tool;
-    cur = null;
+    selectIds([]);
   } else if (d.cmd) { if (cropping()) endCrop(); ({ undo: () => go(-1), redo: () => go(1), del: remove })[d.cmd](); }
   else {
     // A style button restyles the selected shape and sets its tool's style (the next shape of that kind gets it too).
@@ -531,7 +751,8 @@ $('props').onpointerdown = e => {
 };
 
 function startEdit(i) {
-  editing = cur = i;
+  selectIds([i]);
+  editing = i;
   edit.value = shapes[i].text;
   edit.hidden = false;
   render();
@@ -550,7 +771,7 @@ function finishEdit() {
   if (text) shapes[i] = retext(shapes[i], text, emOf(text), off);
   else {
     shapes.splice(i, 1);
-    cur = null;
+    selectIds([]);
   }
   commit();
 }
@@ -562,6 +783,8 @@ addEventListener('beforeprint', finishEdit);
 
 function newShape(p) {
   const st = styleOf(tool), c = st.c, w = st.w * dpr, size = st.size * dpr, see = st.see || undefined, op = see && st.op;
+  if (tool === 'number') return { type: tool, c, w, size, dpr, x: p[0], y: p[1], description: '' };
+  if (tool === 'effect') return { type: tool, mode: st.mode, strength: st.strength, c, l: p[0], r: p[0], t: p[1], b: p[1] };
   if (tool === 'hl') return { type: tool, c, w, pts: [p] };
   if (tool === 'pen') return { type: tool, c, w, see, op, pts: [p] };
   if (tool === 'line') return { type: tool, c, w, see, op, pts: [p, p] };
@@ -582,7 +805,7 @@ function polyClick(e) {
   const p = atInk(e), k = shot.naturalWidth / shot.clientWidth, near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 8 * k;
   if (poly == null) {
     const st = styleOf(tool);
-    cur = null;
+    selectIds([]);
     poly = shapes.push({ type: 'poly', cloud: tool === 'cloud' || undefined, c: st.c, w: st.w * dpr, dpr, fill: st.fill, fc: st.fc, dn: st.dn, see: st.see || undefined, op: st.see && st.op, pts: [p, p], open: true }) - 1;
   } else {
     const s = shapes[poly], pts = s.pts.slice(0, -1), q = e.shiftKey ? snap(pts.at(-1), p) : p;
@@ -627,13 +850,56 @@ stage.addEventListener('pointermove', e => {
   render();
 });
 // A handle of the selected shape resizes it; otherwise Select picks and moves, Text places or edits on release, and the rest draw.
+const recognize = setupOcr({
+  $, invoke, encode,
+  copied: () => { offered = state(); },
+  notify: text => { status.textContent = text; }
+});
+$('ocrDialog').addEventListener('close', () => { modal = false; });
+
+function scanDown(e) {
+  const start = at(e), outline = $('ocrBox');
+  const region = ev => regionFor(start, at(ev), shot.naturalWidth, shot.naturalHeight);
+  stage.onpointermove = ev => {
+    const area = region(ev);
+    outline.hidden = !area;
+    if (area) place(outline, { ...area, r: area.l + area.w, b: area.t + area.h });
+  };
+  stage.onpointerup = ev => {
+    stage.onpointermove = stage.onpointerup = null;
+    outline.hidden = true;
+    if (ev.type !== 'pointerup') return;
+    const area = region(ev);
+    if (!area || busy) {
+      status.textContent = busy ? 'Wait for the current export to finish.' : 'Drag over the text to recognize.';
+      return;
+    }
+    status.textContent = '';
+    modal = true;
+    recognize(area);
+  };
+}
+
 function markDown(e) {
+  if (tool === 'scan') return scanDown(e);
   const p0 = atInk(e), h = e.target.closest('#pick') && e.target.dataset.h, hit = e.target.closest('#ink [data-i]'), hi = hit && +hit.dataset.i;
   const k = shot.naturalWidth / shot.clientWidth; // capture px per screen px, so drag thresholds don't change with zoom
   let i = cur, upd;
   if ((tool === 'poly' && (poly != null || !h)) || (tool === 'cloud' && poly != null)) { // or the Cloud tool placing points
     stage.onpointermove = stage.onpointerup = null;
     return polyClick(e);
+  }
+  if (!h && tool === 'number' && hit && shapes[hi].type === 'number' && !shapes[hi].group) {
+    const again = hi === cur && lastDown && e.timeStamp - lastDown < 500;
+    lastDown = e.timeStamp;
+    selectIds([hi]);
+    render();
+    stage.onpointermove = null;
+    stage.onpointerup = () => {
+      stage.onpointerup = null;
+      if (again) describe(hi);
+    };
+    return;
   }
   if (h) {
     const from = shapes[i];
@@ -643,32 +909,71 @@ function markDown(e) {
       return r;
     };
   } else if (tool === 'select') {
-    // Double-click is detected here: the re-render below replaces the pressed element, so Chrome sends no dblclick.
-    const again = hit && hi === cur && e.timeStamp - lastDown < 500;
-    lastDown = e.timeStamp;
-    cur = hit ? hi : null;
-    render();
-    if (!hit) return;
-    if (again && shapes[hi].size) {
-      stage.onpointermove = null;
-      stage.onpointerup = () => { stage.onpointerup = null; startEdit(hi); };
+    const prior = selected();
+    const again = hit && hi === cur && lastDown && e.timeStamp - lastDown < 500;
+    lastDown = hit && !e.shiftKey ? e.timeStamp : 0;
+    if (!hit) {
+      const base = e.shiftKey ? prior : [];
+      const items = units(shapes);
+      selectIds(base);
+      render();
+      stage.onpointermove = ev => {
+        const [x, y] = atInk(ev), [x0, y0] = p0;
+        const b = { l: Math.min(x, x0), r: Math.max(x, x0), t: Math.min(y, y0), b: Math.max(y, y0) };
+        const inside = items.filter(u => u.l >= b.l && u.r <= b.r && u.t >= b.t && u.b <= b.b);
+        selectIds([...new Set([...base, ...inside.flatMap(u => u.ids)])]);
+        render();
+        outline(b, true);
+      };
+      stage.onpointerup = () => {
+        stage.onpointermove = stage.onpointerup = null;
+        render();
+      };
       return;
     }
-    const from = shapes[i = cur];
-    let moving = false; // a click with hand jitter is not a move
-    upd = (ev, dx, dy) => (moving ||= Math.abs(dx) >= 3 * k || Math.abs(dy) >= 3 * k) ? move(from, dx, dy) : from;
+    const group = shapes[hi].group;
+    const ids = group ? shapes.flatMap((s, j) => s.group === group ? [j] : []) : [hi];
+    const picked = prior.includes(hi);
+    if (e.shiftKey) {
+      const toggled = new Set(prior);
+      for (const j of ids) picked ? toggled.delete(j) : toggled.add(j);
+      selectIds([...toggled]);
+      return render();
+    }
+    if (!picked) selectIds(ids);
+    render();
+    if (again && shapes[hi].size) {
+      stage.onpointermove = null;
+      stage.onpointerup = () => { stage.onpointerup = null; shapes[hi].type === 'number' ? describe(hi) : startEdit(hi); };
+      return;
+    }
+    const from = selected().map(j => [j, shapes[j]]);
+    let moving = false;
+    stage.onpointermove = ev => {
+      const [x, y] = atInk(ev), dx = x - p0[0], dy = y - p0[1];
+      if (!moving && Math.max(Math.abs(dx), Math.abs(dy)) < 3 * k) return;
+      moving = true;
+      for (const [j, s] of from) shapes[j] = move(s, dx, dy);
+      render();
+    };
+    stage.onpointerup = () => {
+      stage.onpointermove = stage.onpointerup = null;
+      if (!moving) selectIds(ids);
+      commit();
+    };
+    return;
   } else if (tool === 'text') {
     stage.onpointermove = null;
     // On release, so the press's own focus handling can't blur the new editor.
     stage.onpointerup = () => {
       stage.onpointerup = null;
-      if (hit && shapes[hi].size) return startEdit(hi);
+      if (hit && shapes[hi].size && shapes[hi].type !== 'number' && !shapes[hi].group) return startEdit(hi);
       const { c, fc } = styleOf(tool), size = styleOf(tool).size * dpr;
       startEdit(shapes.push({ type: 'text', c, fc, size, x: p0[0], y: newTextY(p0[1], size, off.y, off.y + shot.naturalHeight), text: '', em: 0 }) - 1);
     };
     return;
   } else {
-    cur = null;
+    selectIds([]);
     i = shapes.push(newShape(p0)) - 1;
     const from = shapes[i];
     upd = tool === 'pen' || tool === 'hl' ? (ev, dx, dy, p) => {
@@ -676,7 +981,8 @@ function markDown(e) {
       if (ev.shiftKey) s.pts = [p0, snap(p0, p)];
       else if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 2 * k) s.pts.push(p);
       return s;
-    } : tool === 'line' || tool === 'arrow' ? (ev, dx, dy, p) => ({ ...from, pts: [p0, ev.shiftKey ? snap(p0, p) : p] })
+    } : tool === 'number' ? (ev, dx, dy, p) => Math.hypot(dx, dy) < 3 * k ? from : { ...from, x: p[0], y: p[1], tip: p0 }
+      : tool === 'line' || tool === 'arrow' ? (ev, dx, dy, p) => ({ ...from, pts: [p0, ev.shiftKey ? snap(p0, p) : p] })
       : tool === 'callout' ? (ev, dx, dy, p) => ({ ...from, x: p[0], y: p[1] })
       : (ev, dx, dy) => {
         if (ev.shiftKey) {
@@ -694,9 +1000,10 @@ function markDown(e) {
   };
   stage.onpointerup = () => {
     stage.onpointermove = stage.onpointerup = null;
-    if (h || tool === 'select') return commit();
+    if (h) return commit();
     const b = bounds(shapes[i]);
-    if (!['pen', 'hl', 'callout'].includes(tool) && b.r - b.l < 3 * k && b.b - b.t < 3 * k) {
+    const tiny = b.r - b.l < 3 * k && b.b - b.t < 3 * k;
+    if ((tool === 'effect' && (b.l === b.r || b.t === b.b)) || (tiny && !['pen', 'hl', 'callout', 'number'].includes(tool))) {
       shapes.splice(i, 1); // a click, not a drag
       return tool === 'cloud' ? polyClick(e) : render(); // Cloud: a click starts a free-form cloud, placed like a polygon
     }
@@ -725,7 +1032,17 @@ stage.onpointercancel = stage.onlostpointercapture = e => {
   gesture = false;
   report();
 };
+const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+let nudge;
+addEventListener('keyup', () => { nudge = null; });
+addEventListener('blur', () => { nudge = null; });
 onkeydown = e => {
+  if (e.target?.closest?.('dialog')) return;
+  if (e.target?.parentElement?.id === 'legend') {
+    if (isReload(e)) return e.preventDefault();
+    if (!(e.ctrlKey || e.metaKey) || !['s', 'p'].includes(e.key.toLowerCase())) return;
+    e.target.blur();
+  }
   // Shortcuts follow the letter on Latin layouts (Dvorak too) and the physical key on others, like Chrome's print.
   const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : e.key.toLowerCase();
   const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey; // Windows reports AltGr (Polish ś, US-Intl ö) as Ctrl+Alt: that's typing
@@ -754,6 +1071,33 @@ onkeydown = e => {
     e.preventDefault?.();
     return e.key === 'Escape' ? cancelPoly() : e.key === 'Enter' ? endPoly() : dropPoint();
   }
+  if (poly == null && e.target.tagName !== 'INPUT' && !swapping && !cutting) {
+    const ids = selected();
+    // Drawing tools auto-select the new shape. Preserve immediate screenshot copy there.
+    const objects = tool === 'select' && ids.length;
+    if (ctrl && (k === 'a' || k === 'g' || (k === 'v' && clipboard.length) || (objects && (k === 'c' || k === 'x')))) {
+      e.preventDefault();
+      if (e.repeat) return;
+      if (k === 'g') return regroup(e.shiftKey);
+      if (k === 'v') return pasteObjects();
+      if (k === 'a') {
+        tool = stage.dataset.tool = 'select';
+        selectIds([...shapes.keys()]);
+        return render();
+      }
+      return copyObjects(k === 'x');
+    }
+    if (ids.length && !ctrl && !e.altKey && Object.hasOwn(arrows, e.key)) {
+      e.preventDefault();
+      const [dx, dy] = arrows[e.key], d = e.shiftKey ? 10 : 1;
+      const key = [e.key, d, ...ids].join(',');
+      if (e.repeat && nudge?.key === key && nudge.state === state()) step--;
+      for (const j of ids) shapes[j] = move(shapes[j], dx * d, dy * d);
+      commit();
+      nudge = { key, state: state() };
+      return;
+    }
+  }
   if (ctrl && (k === 'z' || k === 'y')) {
     e.preventDefault();
     endPoly(); // a polygon being drawn ends (open) first, as a toolbar Undo does
@@ -764,8 +1108,8 @@ onkeydown = e => {
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && e.target.tagName !== 'INPUT') remove();
   else if (e.key === 'Escape') {
     // Esc steps back to Select, then closes the editor (the snip is already on the clipboard).
-    if (tool === 'select' && cur == null) return e.repeat || closeEditor(); // a held Esc steps back but doesn't also close
-    cur = null;
+    if (tool === 'select' && !selected().length) return e.repeat || closeEditor(); // a held Esc steps back but doesn't also close
+    selectIds([]);
     tool = stage.dataset.tool = 'select';
     render();
   } else if (/^[a-z]$/.test(k) && !e.ctrlKey && !e.metaKey && !e.altKey && e.target.tagName !== 'INPUT') {

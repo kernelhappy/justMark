@@ -46,14 +46,31 @@ Uninstall from Settings > Apps.
 | Line | L | | Text | T |
 | Arrow | A | | Callout | B |
 | Rectangle | R | | Crop | X |
+| Number | N | | Obscure | M |
+| Extract text | O | | | |
 
-- **Ctrl+S** saves (PNG, JPG or PDF; the Save button shows which), **Ctrl+C** copies a PNG, Print is under Save's ▾.
+- **Ctrl+S** saves (PNG, JPG or PDF; the Save button shows which), the **Copy** button always copies the full annotated PNG, and Print is under Save's ▾.
+- **Ctrl+C** copies the screenshot immediately after drawing or when nothing is selected. With **Select (V)** active and objects selected, **Ctrl+C** copies those objects and **Ctrl+X** cuts them. **Ctrl+V** pastes them in the same window. This object clipboard is separate from the Windows clipboard.
+- In **Select**, Shift-click to toggle objects, drag around them to select fully enclosed objects, or press **Ctrl+A** for all. Drag a selected object to move the selection. Arrow keys nudge by one image pixel, or ten with Shift.
+- **Ctrl+G** groups the selection and **Ctrl+Shift+G** ungroups it. Groups move as a unit. Ungroup to edit individual members. The alignment icons appear when you select multiple objects or a group. With one group selected they align its members. With multiple groups selected they move each group as a unit. Select at least three items to distribute them evenly.
 - **Ctrl+Z / Ctrl+Y** undo and redo. **Esc** steps back (cancel crop, finish text, deselect), then closes; it asks
   first if there's markup you haven't saved or copied.
 - Each tool remembers its own style: line, fill and text colors, weight, fill pattern, see-through opacity.
 - Fills come solid or in patterns (hatches, grid, halftones, brick, checkerboard…) with a density slider.
 - Crop is never destructive: crop again to see the whole capture and adjust, or Reset.
-- Markup is burned into every export, so an opaque shape covers what's under it for good.
+- **Number (N)** places a numbered circle. Drag from a point to the circle to add a leader. Double-click a number or choose **Description** to edit its label. Turn on **Legend** to include a table below the screenshot in Copy, Save and Print. Click a legend description to type directly in the table. Enter saves, Tab advances and Esc cancels. The color swatch beside **Legend** changes the background and the text automatically switches between black and white. **Copy list** copies plain text separately. Only markers centered inside the crop are numbered, in creation order.
+- **Obscure (M)** offers Redact, Pixelate and Blur. Choose the mode before dragging a rectangle. To change an existing region's mode, use **Select (V)** first. Effects apply to the screenshot beneath the annotations.
+- Use **Redact** for confidential content. Blur and pixelation can leave details recognizable. Copy, Save and **Ctrl+P** flatten the result. Browser-menu printing hides the live editor. The original Windows screenshot and any earlier clipboard copies may still contain the original information.
+
+### Extract text and tables (experimental)
+
+Press **O**, pick a mode in the bottom bar and drag over part of the screenshot.
+
+- **Copy text** copies recognized lines directly. If the window loses focus, return to review and copy the result.
+- **Review table** shows editable cells. Check prices, decimal points and column boundaries, then choose **Copy table** and paste into a spreadsheet. Formula-like values get a leading apostrophe. Select just the table for best results. Wrapped text, merged cells and closely spaced columns can cause errors.
+- **Esc** dismisses the preview or cancels a pending result. Copying OCR text leaves annotations unsaved.
+
+Recognition runs locally on demand using the Windows profile language. Only the flattened selection goes to OCR, including visible markup and redactions. Small selections are enlarged automatically. No models are bundled. If OCR is unavailable, check Windows language features. [Microsoft documents package identity as a requirement](https://learn.microsoft.com/en-us/uwp/api/windows.media.ocr?view=winrt-26100#remarks), so support on portable and NSIS installations can vary.
 
 ## Other ways in
 

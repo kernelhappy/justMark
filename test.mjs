@@ -88,12 +88,14 @@ for (const [active, ends] of [['edit', false], ['body', true]]) {
 }
 // Style per tool, remembered in localStorage (screen px): restyling a selected shape sets its tool's style, not the others'.
 const SRC = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
+const SEL_SRC = SRC.slice(SRC.indexOf('let many ='), SRC.indexOf('function outline'));
+const KEY_SRC = SEL_SRC + 'const shapes = [], swapping = false, cutting = false; ' + SRC.match(/const arrows = .*/)[0];
 const STYLE_SRC = SRC.match(/const RED = [\s\S]*?\nconst styleNow = .*/)[0]; // styles, color targets, styleNow
 // The toolbar's click handler with the style code, over fake storage; returns { click(dataset), get() }.
 const toolbar = ({ shapes = [], cur = null, editing = null, tool = 'select', dpr = 1, store = {}, edit = { value: '' }, log = [] } = {}) => {
   const tools = {};
   const get = new Function('$', 'shapes', 'commit', 'render', 'finishEdit', 'go', 'edit', 'localStorage', 'nextSize', 'cropping', 'stage',
-    `let gesture = false, poly = null, endPoly = () => {}, cur = ${cur}, editing = ${editing}, tool = '${tool}', dpr = ${dpr}, remove; ${STYLE_SRC}
+    `let gesture = false, poly = null, endPoly = () => {}, cur = ${cur}, editing = ${editing}, tool = '${tool}', dpr = ${dpr}, remove; ${SEL_SRC} ${STYLE_SRC}
     ${SRC.match(/\$\('tools'\)\.onmousedown = .*/)[0]}; ${SRC.match(/\$\('tools'\)\.onclick = [\s\S]*?\n};/)[0]} ${SRC.match(/function stepStyle\([\s\S]*?\n\}/)[0]} ${SRC.match(/function restyle\([\s\S]*?\n\}/)[0]}
     return () => ({ cur, editing, styleOf });`)(
     () => tools, shapes, () => log.push('commit'), () => {}, () => log.push('finish'), () => log.push('go'), edit, store, nextSize, () => false, { dataset: {} });
@@ -126,7 +128,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
   const ran = [], edit = {};
   let prevented = 0, crop = false;
-  const k = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const k = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     a => ran.push(a), () => {}, () => crop, () => true, () => {}, edit, () => {}, () => {}, { dataset: {} });
   k({ ctrlKey: true, key: 's', target: edit, preventDefault: () => prevented++ });
   crop = true;
@@ -136,7 +138,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
 {
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
   let removed = 0;
-  const f = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const f = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => {}, () => false, () => true, () => { removed++; }, {}, () => {}, () => {}, { dataset: {} });
   f({ key: 'Delete', target: { tagName: 'INPUT' } });
   f({ key: 'Backspace', target: { tagName: 'INPUT' } });
@@ -145,7 +147,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   assert.strictEqual(removed, 1);
   // Ctrl+P on a non-Latin layout (e.key 'з', e.code 'KeyP') must still be intercepted.
   const ran = [];
-  const g = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const g = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     a => ran.push(a), () => {}, () => false, () => true, () => {}, {}, () => {}, () => {}, { dataset: {} });
   let prevented = 0;
   g({ ctrlKey: true, key: 'з', code: 'KeyP', target: { tagName: 'BODY' }, preventDefault: () => prevented++ });
@@ -153,7 +155,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   g({ ctrlKey: true, key: 'l', code: 'KeyP', target: { tagName: 'BODY' }, preventDefault: () => prevented++ }); // Dvorak Ctrl+L
   assert.ok(prevented === 1 && ran.length === 1, 'Ctrl+L on Dvorak was taken for print');
   const steps = [];
-  const h = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const h = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => {}, () => false, () => false, () => {}, {}, d => steps.push(d), () => {}, { dataset: {} });
   h({ metaKey: true, key: 'z', target: { tagName: 'BODY' }, preventDefault: () => {} });
   h({ metaKey: true, shiftKey: true, key: 'z', target: { tagName: 'BODY' }, preventDefault: () => {} });
@@ -161,7 +163,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   // Non-Latin layouts: Ctrl+Z/S and tool keys follow the physical key (Russian я = KeyZ, ы = KeyS, к = KeyR).
   globalThis.document = { querySelector: q => q === '[data-key="R"]' ? { click: () => steps.push('R') } : null };
   const ranRu = [];
-  const r = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const r = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     a => ranRu.push(a), () => {}, () => false, () => false, () => {}, {}, d => steps.push(d), () => {}, { dataset: {} });
   r({ ctrlKey: true, key: 'я', code: 'KeyZ', target: { tagName: 'BODY' }, preventDefault: () => {} });
   r({ ctrlKey: true, key: 'ы', code: 'KeyS', target: { tagName: 'BODY' }, preventDefault: () => {} });
@@ -171,7 +173,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   // Esc during IME composition belongs to the IME; it must not end the edit.
   let fin = 0;
   const edit = {};
-  const m = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const m = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => fin++, () => false, () => true, () => {}, edit, () => {}, () => {}, { dataset: {} });
   m({ key: 'Escape', isComposing: true, target: edit });
   assert.strictEqual(fin, 0, 'Esc during IME composition ended the edit');
@@ -180,7 +182,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   // Esc with the Save menu open only closes the menu: it must not also end a crop or a text edit (editor-r1-5+editor-r2-2).
   globalThis.document = { querySelector: q => q === ':popover-open' ? {} : null };
   let ended = 0; globalThis.endCrop = () => ended++;
-  const p = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`);
+  const p = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`);
   p(() => {}, () => {}, () => true, () => true, () => {}, edit, () => {}, () => {}, { dataset: {} })({ key: 'Escape', target: {} });
   p(() => {}, () => fin++, () => false, () => true, () => {}, edit, () => {}, () => {}, { dataset: {} })({ key: 'Escape', target: edit });
   assert.deepStrictEqual([ended, fin], [0, 1], 'Esc closing the Save menu also ended the crop / text edit');
@@ -190,7 +192,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8'), edit = {};
   // editor-r2-5: a held Esc steps back to Select but its auto-repeat must not close the editor.
   let closed = 0; globalThis.closeEditor = () => closed++;
-  const held = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = null, tool = 'rect', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const held = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = null, tool = 'rect', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => {}, () => false, () => true, () => {}, edit, () => {}, () => {}, { dataset: {} });
   held({ key: 'Escape', target: {} }); held({ key: 'Escape', target: {}, repeat: true });
   assert.strictEqual(closed, 0, 'held Esc closed the editor');
@@ -245,7 +247,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
     ${m(/const original = .*/)}
     ${m(/function setShot\([\s\S]*?\n\}/)} ${m(/function showCrop\([\s\S]*?\n\}/)} ${m(/function endCrop\([\s\S]*?\n\}/)}
     ${m(/async function applyCrop\([\s\S]*?\n\}/)} ${m(/\$\('crop'\)\.onclick = [\s\S]*?\n\};/)} ${m(/\$\('cropreset'\)\.onclick = .*/)} ${m(/const state = .*/)}
-    ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${m(/function go\(d\) \{[\s\S]*?\n\}/)}
+    ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${SEL_SRC} ${m(/function go\(d\) \{[\s\S]*?\n\}/)}
     ${m(/stage\.onpointerdown = [\s\S]*?\n\};/)} ${m(/stage\.onpointercancel = [\s\S]*?\n\};/)} ${m(/shot\.onload = [\s\S]*?\n\};/)}
     return { applyCrop, endCrop, go, state, get: () => ({ png, off, crop, box }), setBox: b => { box = b; } };`)(
     $, stage, shot, sel, {}, { activeElement: { blur() {} }, querySelector: () => null }, { createObjectURL: b => b, revokeObjectURL() {} },
@@ -301,7 +303,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
     ${m(/const original = .*/)}
     ${m(/const state = .*/)} ${m(/let saved = .*/)} ${m(/let kept = .*/)} ${m(/const report = .*/)} ${m(/const closeEditor = [\s\S]*?\n\};/)}
     ${m(/function setShot\([\s\S]*?\n\}/)} ${m(/function showCrop\([\s\S]*?\n\}/)} ${m(/function endCrop\([\s\S]*?\n\}/)}
-    ${m(/async function applyCrop\([\s\S]*?\n\}/)} ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${m(/function go\(d\) \{[\s\S]*?\n\}/)}
+    ${m(/async function applyCrop\([\s\S]*?\n\}/)} ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${SEL_SRC} ${m(/function go\(d\) \{[\s\S]*?\n\}/)}
     full = [100, 80];
     return { applyCrop, go, closeEditor, hist: () => hist, mark: s => { shapes = s; commit(); saved = kept = state(); report(); }, setBox: b => { box = b; } };`)(
     $, stage, shot, sel, { createObjectURL: b => b, revokeObjectURL() {} },
@@ -390,7 +392,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
   const log = [], stage = { dataset: {} };
   const key = (cur, tool, marking = true) => new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', 'closeEditor',
-    `let gesture = false, poly = null, endPoly = () => {}, cur = ${cur}, tool = '${tool}', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+    `let gesture = false, poly = null, endPoly = () => {}, cur = ${cur}, tool = '${tool}', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     a => log.push(a), () => {}, () => false, () => marking, () => {}, {}, () => {}, () => log.push('render'), stage, () => log.push('close'))({ key: 'Escape', target: {} });
   key(0, 'select'); key('null', 'arrow');
   assert.deepStrictEqual(log, ['render', 'render'], 'Esc closed with a shape selected or a drawing tool picked');
@@ -447,7 +449,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   let dy = 0;
   const edit = { focus() {}, getBoundingClientRect: () => ({ top: 30, bottom: 60 }) };
   const { clearScroll } = await import('./src/markup.js'), $ = () => ({ getBoundingClientRect: () => ({ top: 500, height: 40 }) });
-  new Function('shapes', 'edit', 'render', 'header', 'scrollBy', '$', 'clearScroll', `let editing, cur; ${src}; startEdit(0);`)([{ text: 'a' }], edit, () => {}, { offsetHeight: 50 }, (x, y) => { dy += y; }, $, clearScroll);
+  new Function('shapes', 'edit', 'render', 'header', 'scrollBy', '$', 'clearScroll', `let editing, cur; ${SEL_SRC} ${src}; startEdit(0);`)([{ text: 'a' }], edit, () => {}, { offsetHeight: 50 }, (x, y) => { dy += y; }, $, clearScroll);
   assert.strictEqual(dy, -20, 'startEdit scrolls the editor out from under the header');
 }
 // Single-letter tool keys click the button whose data-key matches; other keys and Ctrl+letter don't.
@@ -456,7 +458,7 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
   const clicked = [];
   globalThis.document = { querySelector: q => q === ':popover-open' ? null : (clicked.push(q), { click() {} }) };
   const k = new Function('run', 'finishEdit', 'cropping', 'remove', 'edit', 'go', 'render', 'stage', 'closeEditor',
-    `let gesture = false, poly = null, endPoly = () => {}, cur = null, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+    `let gesture = false, poly = null, endPoly = () => {}, cur = null, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => {}, () => false, () => {}, {}, () => {}, () => {}, { dataset: {} }, () => {});
   for (const key of ['a', 'X', '"', ' ', '1']) k({ key, target: { tagName: 'BODY' } });
   k({ key: 'a', ctrlKey: true, target: { tagName: 'BODY' }, preventDefault() {} });
@@ -533,14 +535,13 @@ globalThis.isReload = (await import('./src/markup.js')).isReload; // editor.js i
 // editor-ui-r1-1+editor-ui-r2-1: AltGr arrives as Ctrl+Alt; AltGr letters (Polish ś, US-Intl ö ® ü) must type, not run shortcuts.
 {
   const src = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8'), edit = {}, log = [];
-  const k = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+  const k = new Function('run', 'finishEdit', 'cropping', 'marking', 'remove', 'edit', 'go', 'render', 'stage', `let gesture = false, poly = null, endPoly = () => {}, cur = 0, tool = 'select', onkeydown; ${KEY_SRC} ${src.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     a => log.push(a), () => log.push('finish'), () => false, () => true, () => {}, edit, d => log.push(d), () => {}, { dataset: {} });
   const prevent = () => log.push('prevented');
   for (const [key, code] of [['ś', 'KeyS'], ['ö', 'KeyP'], ['®', 'KeyR']]) k({ ctrlKey: true, altKey: true, key, code, target: edit, preventDefault: prevent });
   for (const [key, code] of [['ż', 'KeyZ'], ['ü', 'KeyY'], ['ć', 'KeyC']]) k({ ctrlKey: true, altKey: true, key, code, target: { tagName: 'BODY' }, preventDefault: prevent });
   assert.deepStrictEqual(log, [], 'AltGr letters ran Ctrl shortcuts');
 }
-console.log('ok');
 
 // File-association ProgID must be namespaced: NSIS uses `name` as the HKCU\Software\Classes key and uninstall deletes it.
 for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/tauri.conf.json', 'utf8')).bundle.fileAssociations)
@@ -571,7 +572,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const stage = {}, shapes = [{ type: 'rect', l: 0, t: 0, r: 50, b: 50 }];
   const hit = { dataset: { i: '0' } };
   const md = new Function('stage', 'shapes', 'move', 'resize', 'snap', 'bounds', `let cur = null, tool = 'select', lastDown = 0, upd; const shot = { naturalWidth: 100, clientWidth: 100 };
-    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(stage, shapes, move, resize, snap, bounds);
+    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${SEL_SRC} ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(stage, shapes, move, resize, snap, bounds);
   md({ x: 10, y: 10, timeStamp: 0, target: { closest: s => s === '#pick' ? null : hit } });
   stage.onpointermove({ x: 11, y: 10 });
   assert.strictEqual(shapes[0].l, 0, '1px jitter moved the selected shape');
@@ -580,7 +581,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   // Cloud tool: a drag makes the box cloud; a click hands over to the polygon placer for a free-form cloud.
   const st = {}, sh = [], clicks = [], none = { closest: () => null };
   const cd = new Function('stage', 'shapes', 'bounds', 'polyClick', 'newShape', `let cur = null, tool = 'cloud', poly = null, lastDown = 0, upd; const shot = { naturalWidth: 100, clientWidth: 100 };
-    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(
+    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${SEL_SRC} ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(
     st, sh, bounds, e => clicks.push(e.x), p => ({ type: 'cloud', l: p[0], t: p[1], r: p[0], b: p[1] }));
   cd({ x: 10, y: 10, timeStamp: 0, target: none }); st.onpointerup();
   assert.deepStrictEqual([sh.length, clicks], [0, [10]], 'a Cloud click did not start a free-form cloud');
@@ -804,7 +805,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const make = (tool = 'poly') => {
     const shapes = [], log = [], stage = { addEventListener: (t, f) => { stage.move = f; } };
     const api = new Function('shapes', 'stage', 'shot', 'snap', 'render', 'commit', 'localStorage', 'atInk',
-      `let cur = null, gesture = false, dpr = 1, tool = '${tool}'; ${STYLE_SRC} ${block}
+      `let cur = null, gesture = false, dpr = 1, tool = '${tool}'; ${SEL_SRC} ${STYLE_SRC} ${block}
       return { polyClick, endPoly, cancelPoly, dropPoint, get: () => ({ poly, cur }) };`)(
       shapes, stage, { naturalWidth: 100, clientWidth: 100 }, snap, () => {}, () => log.push('commit'), {}, e => [e.x, e.y]);
     return { shapes, log, stage, ...api, at: (x, y, t, o = {}) => api.polyClick({ x, y, timeStamp: t, ...o }) };
@@ -846,7 +847,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   // Keys while drawing: Esc cancels, Enter closes, Backspace drops a point (not the selected shape).
   const done = [];
   const k = new Function('run', 'finishEdit', 'cropping', 'remove', 'edit', 'go', 'render', 'stage', 'closeEditor', 'cancelPoly', 'endPoly', 'dropPoint',
-    `let gesture = false, poly = 0, cur = null, tool = 'poly', onkeydown; ${SRC.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+    `let gesture = false, poly = 0, cur = null, tool = 'poly', onkeydown; ${KEY_SRC} ${SRC.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => {}, () => false, () => done.push('remove'), {}, () => {}, () => {}, { dataset: {} }, () => done.push('close'), () => done.push('cancel'), () => done.push('end'), () => done.push('drop'));
   for (const key of ['Escape', 'Enter', 'Backspace']) k({ key, target: { tagName: 'BODY' }, preventDefault() {} });
   assert.deepStrictEqual(done, ['cancel', 'end', 'drop']);
@@ -886,7 +887,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
 {
   const log = [];
   const k = new Function('run', 'finishEdit', 'cropping', 'remove', 'edit', 'go', 'render', 'stage', 'closeEditor', 'endPoly',
-    `let gesture = false, poly = 0, cur = null, tool = 'poly', onkeydown; ${SRC.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
+    `let gesture = false, poly = 0, cur = null, tool = 'poly', onkeydown; ${KEY_SRC} ${SRC.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(
     () => {}, () => {}, () => false, () => {}, {}, d => log.push('go'), () => {}, { dataset: {} }, () => {}, () => log.push('end'));
   k({ ctrlKey: true, key: 'z', target: { tagName: 'BODY' }, preventDefault() {} });
   assert.deepStrictEqual(log, ['end', 'go'], 'Ctrl+Z with a polygon being drawn');
@@ -947,3 +948,70 @@ if (process.platform === 'win32') {
   }
   fs.rmSync(dir, { recursive: true, force: true });
 }
+
+import { units, arrange, duplicate } from './src/selection.js';
+{
+  const rect = (l, t, group) => ({ type: 'rect', l, t, r: l + 10, b: t + 10, group });
+  const shapes = [rect(0, 5, 1), rect(20, 10, 1), rect(40, 30), rect(100, 40)];
+  const items = units(shapes);
+  assert.deepStrictEqual(items[0], { l: 0, r: 30, t: 5, b: 20, ids: [0, 1] });
+  arrange(shapes, items, 'x-space');
+  assert.deepStrictEqual(shapes.map(s => s.l), [0, 20, 60, 100]);
+  arrange(shapes, units(shapes), 'y-end');
+  assert.deepStrictEqual(shapes.map(s => s.b), [45, 50, 50, 50]);
+  arrange(shapes, units(shapes), 'x-center');
+  assert.deepStrictEqual(shapes.map(s => s.l), [40, 60, 50, 50]);
+  let id = 1;
+  const members = units(shapes, [0, 1], true);
+  assert.equal(members.length, 2);
+  const grouped = structuredClone(shapes);
+  arrange(grouped, members, 'x-start');
+  assert.equal(grouped[0].l, grouped[1].l);
+  assert.equal(units(grouped, [0, 1]).length, 1, 'aligning members keeps the group');
+  const copies = duplicate(shapes, 10, () => ++id);
+  assert.deepStrictEqual(copies.map(s => s.group), [2, 2, undefined, undefined]);
+  assert.equal(units([...shapes, ...copies]).length, 6);
+  assert.equal(copies[0].l, shapes[0].l + 10);
+  assert.equal(units([call])[0].r, call.tip[0]);
+  assert.equal(units([call])[0].b, call.tip[1]);
+}
+import { entries, effects } from './src/layers.js';
+import { contrast } from './src/markup.js';
+{
+  const marker = { type: 'number', x: 20, y: 30, size: 12, w: 2, c: '#ffffff', description: 'private label' };
+  const other = { ...marker, x: 120, tip: [80, 30], description: 'second' };
+  const full = { x: 0, y: 0, w: 150, h: 60 };
+  const crop = { ...full, x: 75, w: 75 };
+  const shapes = [marker, other];
+  assert.deepStrictEqual(entries(shapes, full).map(s => s.n), [1, 2]);
+  assert.deepStrictEqual(entries(shapes, crop), [{ ...other, n: 1 }]);
+  assert.deepStrictEqual(entries([other], full), [{ ...other, n: 1 }]);
+  assert.deepStrictEqual(bounds(marker), { l: 8, r: 32, t: 18, b: 42 });
+  assert.equal(contrast('#ffffff'), '#111');
+  assert.equal(contrast('#000000'), '#fff');
+  assert.doesNotMatch(toSvg(shapes, crop), /private label|second|>2<\/text>/);
+  assert.match(toSvg(shapes, crop), />1<\/text>/);
+  assert.equal(shapes[1].n, undefined);
+  const mask = { type: 'effect', mode: 'redact', c: '#000000', l: 70, t: 2.8, r: 90.1, b: 12.3 };
+  assert.deepStrictEqual(effects(null, [mask], { ...crop, x: 100 }), []);
+  const fills = [];
+  const oldDocument = globalThis.document;
+  try {
+    globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect: (...args) => fills.push(args) }) }) };
+    const [tile] = effects(null, [mask], crop);
+    assert.deepStrictEqual([tile.x, tile.y, tile.mask], [0, 2, true]);
+    assert.deepStrictEqual(fills, [[0, 0, 16, 11]]);
+  } finally { globalThis.document = oldDocument; }
+  const html = (await import('node:fs')).readFileSync('./src/index.html', 'utf8');
+  assert.match(html, /@media print[\s\S]*#stage, #legend, #description \{ display: none !important/);
+}
+import { regionFor, spreadsheetCell } from './src/ocr.js';
+{
+  assert.deepStrictEqual(regionFor([80.1, 60.8], [5.4, 4.8], 100, 100), { l: 5, t: 4, w: 76, h: 57, scale: 2 });
+  assert.deepStrictEqual(regionFor([-10, -2], [2020, 1200], 1920, 1080), { l: 0, t: 0, w: 1920, h: 1080, scale: 1 });
+  assert.equal(regionFor([4, 4], [4, 4], 100, 100), null);
+  for (const text of ['-1.50', '0', '12%', '', '$45.00']) assert.equal(spreadsheetCell(text), text);
+  for (const text of ['=1+1', ' @A1', '+SUM(A1)', '-1+2']) assert.equal(spreadsheetCell(text), "'" + text);
+  assert.equal(spreadsheetCell('a\tb\nc'), 'a b c');
+}
+console.log('ok');

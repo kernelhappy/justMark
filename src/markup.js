@@ -25,6 +25,7 @@ export function dragEdges(from, edges, dx, dy, lim = NO) {
 }
 
 export function bounds(s) {
+  if (s.type === 'number') return { l: s.x - s.size, r: s.x + s.size, t: s.y - s.size, b: s.y + s.size };
   if (s.pts) {
     const xs = s.pts.map(p => p[0]), ys = s.pts.map(p => p[1]);
     const lo = a => a.reduce((m, v) => Math.min(m, v), Infinity), hi = a => a.reduce((m, v) => Math.max(m, v), -Infinity);
@@ -51,7 +52,7 @@ export const nextSize = (px, dir) => (dir > 0 ? SIZES.find(v => v > px + 0.5) : 
 export const isReload = e => e.key === 'F5' || e.key === 'BrowserRefresh' || ((e.ctrlKey || e.metaKey) && !e.altKey && (/^[a-z]$/i.test(e.key) ? e.key.toLowerCase() === 'r' : e.code === 'KeyR')); // same letter-or-physical rule as the shortcuts
 
 // Two-point shapes drag their ends, text scales from its corners, the rest resize by edges and corners.
-export const handles = s => s.pts?.length === 2 ? ['0', '1'] : s.size ? ['nw', 'ne', 'se', 'sw', ...(s.tip ? ['tip'] : [])] : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+export const handles = s => s.type === 'number' ? (s.tip ? ['tip'] : []) : s.pts?.length === 2 ? ['0', '1'] : s.size ? ['nw', 'ne', 'se', 'sw', ...(s.tip ? ['tip'] : [])] : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
 export function move(s, dx, dy) {
   const m = { ...s };
@@ -114,6 +115,19 @@ const cloud = ({ l, t, r, b, w }, dpr) => scallops([[l, t], [r, t], [r, b], [l, 
 
 // pad > 0 draws a pad-wider outline instead, for hit testing (a patterned fill is hit as a solid one). i: the shape's index,
 // naming its pattern (see defs).
+export function contrast(color) {
+  const [r, g, b] = color.slice(1).match(/../g).map(v => parseInt(v, 16));
+  return (r * 299 + g * 587 + b * 114) > 145000 ? '#111' : '#fff';
+}
+
+// Only markers centered inside the current crop get a number or a legend entry.
+export function numbered(shapes, v) {
+  let n = 0;
+  return shapes.map(s => s.type !== 'number' ? s : {
+    ...s, n: s.x >= v.x && s.x < v.x + v.w && s.y >= v.y && s.y < v.y + v.h ? ++n : 0
+  });
+}
+
 function draw(s, pad = 0, dpr = 1, i = 0) {
   dpr = s.dpr ?? dpr; // the dpr the shape was drawn at, so zooming later doesn't change its export
   const { c } = s, w = (s.type === 'hl' ? s.w * 4 : s.w) + pad, fill = !s.fill ? 'none' : PATTERNS[s.fill] && !pad ? `url(#jm${i})` : s.fc ?? c;
@@ -126,6 +140,14 @@ function draw(s, pad = 0, dpr = 1, i = 0) {
   const text = (x, y, fill) => `<text font-family="system-ui, sans-serif" font-weight="600" font-size="${f(s.size)}" fill="${fill}" dominant-baseline="central" style="white-space:pre">` +
     s.text.split('\n').map((t, i) => `<tspan x="${f(x)}" y="${f(y + s.size * (i + 0.5) * LH)}">${esc(t)}</tspan>`).join('') + '</text>';
   switch (s.type) {
+    case 'effect': return pad ? '<path d="' + rectD(s) + '" fill="black"/>' : '';
+    case 'number': {
+      const { x, y, size, n } = s;
+      if (!n) return '';
+      const leader = s.tip ? line(path([[x, y], s.tip])) + `<circle cx="${s.tip[0]}" cy="${s.tip[1]}" r="${s.w * 1.6}" fill="${c}"/>` : '';
+      return leader + `<circle cx="${x}" cy="${y}" r="${size}" stroke="white" stroke-width="${dpr}" fill="${c}"/>` +
+        `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" font-family="system-ui" font-weight="700" font-size="${size * Math.min(1.15, 2.4 / String(n).length)}" fill="${contrast(c)}">${n}</text>`;
+    }
     case 'pen': case 'line': return line(path(s.pts));
     case 'hl': return line(path(s.pts), ' stroke-opacity="0.4"');
     case 'arrow': return arrow(...s.pts);
@@ -159,7 +181,7 @@ const defs = (s, i, dpr) => PATTERNS[s.fill] ? `<defs>${pattern('jm' + i, s.fill
 // v: the part of the uncropped capture showing, { x, y, w, h }. pad > 0 adds invisible, wider copies so thin shapes are easy to click.
 export const toSvg = (shapes, v, pad = 0, dpr = 1) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${v.x} ${v.y} ${v.w} ${v.h}" width="${v.w}" height="${v.h}">` +
-  shapes.map((s, i) => `<g data-i="${i}">${defs(s, i, dpr)}${s.see ? `<g opacity="${s.op || 0.4}">${draw(s, 0, dpr, i)}</g>` : draw(s, 0, dpr, i)}${pad ? `<g opacity="0">${draw(s, pad, dpr, i)}</g>` : ''}</g>`).join('') + '</svg>';
+  numbered(shapes, v).map((s, i) => `<g data-i="${i}">${defs(s, i, dpr)}${s.see ? `<g opacity="${s.op || 0.4}">${draw(s, 0, dpr, i)}</g>` : draw(s, 0, dpr, i)}${pad ? `<g opacity="0">${draw(s, pad, dpr, i)}</g>` : ''}</g>`).join('') + '</svg>';
 
 // The shape with new text (em: its widest line per unit of size). A callout left of or above its point keeps the edge facing
 // the point, so new text grows away from it rather than over it. It stops at the image's left/top edge (or where it already
