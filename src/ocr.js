@@ -10,10 +10,11 @@ export function regionFor(a, b, width, height) {
   return { l, t, w, h, scale };
 }
 
-// Preserve empty cells, including trailing ones. Keep a pasted formula inert.
+// Preserve empty cells, including trailing ones. Keep a pasted formula inert, but not a signed amount (-1,234.50, -$5.00):
+// as text, a spreadsheet's totals would skip it.
 export function spreadsheetCell(value) {
   const text = value.replace(/[\r\n\t]/g, ' ');
-  if (/^\s*[=+@-]/.test(text) && !/^[+-]?(?:\d+\.?\d*|\.\d+)%?$/.test(text.trim())) return "'" + text;
+  if (/^\s*[=+@-]/.test(text) && !/^[+-]?\s*\p{Sc}?\s*[.,]*\d[\d.,]*%?$/u.test(text.trim())) return "'" + text;
   return text;
 }
 

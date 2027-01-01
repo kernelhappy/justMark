@@ -2,7 +2,7 @@ import { regionFor, setupOcr } from './ocr.js';
 import { effects, entries, legendCanvas } from './layers.js';
 import { units, arrange, duplicate } from './selection.js';
 import { canvasToPdf, toDib } from './pdf.js';
-import { toSvg, pattern, bounds, handles, move, resize, dragEdges, snap, nextSize, clean, isReload, editBox, LH, PAD, clearScroll, newTextY, retext } from './markup.js';
+import { toSvg, pattern, bounds, handles, move, resize, dragEdges, snap, nextSize, clean, isReload, editBox, LH, PAD, clearScroll, newTextY, retext, numbered } from './markup.js';
 
 const $ = id => document.getElementById(id);
 
@@ -393,6 +393,8 @@ function selectIds(ids) {
   cur = ids.length === 1 ? ids[0] : null;
   many = ids.length > 1 ? ids : [];
 }
+// The legend is part of a step only while there is a number to list: without one it changes nothing to save.
+const hasNumbers = () => shapes.some(s => s.type === 'number');
 function outline(b, marquee = false) {
   const el = document.createElement('div');
   if (marquee) el.className = 'marquee';
@@ -427,8 +429,9 @@ $('arrange').onclick = ({ target }) => {
   const command = target.closest('button')?.dataset.align;
   if (gesture || !many.length || !command) return;
   // A lone group aligns its members. In a larger selection each group moves intact.
-  const items = units(shapes, many);
+  const items = units(shapes, many), from = shapes.slice();
   arrange(shapes, items.length === 1 ? units(shapes, many, true) : items, command);
+  for (const i of many) if (from[i].type === 'number') shapes[i] = move(from[i], ...bounded([from[i]], shapes[i].x - from[i].x, shapes[i].y - from[i].y));
   commit();
 };
 function copyObjects(cut) {
@@ -438,13 +441,20 @@ function copyObjects(cut) {
   status.textContent = (cut ? 'Cut' : 'Copied') + ' for paste in this window';
 }
 function pasteObjects() {
-  const copies = duplicate(clipboard, 10 * ++pasteCount, () => ++groupId);
+  const d = 10 * ++pasteCount, by = bounded(clipboard, d, d), copies = duplicate(clipboard, 0, () => ++groupId).map(s => move(s, ...by));
   tool = stage.dataset.tool = 'select';
   selectIds(copies.map(s => shapes.push(s) - 1));
   commit();
 }
 
 const viewport = () => ({ ...off, w: shot.naturalWidth, h: shot.naturalHeight });
+// A number centered outside the image isn't drawn, so it couldn't be clicked again: a move stops where one would leave.
+// Numbers a crop already hides don't hold the rest back.
+function bounded(items, dx, dy) {
+  const v = viewport(), hold = (d, s, a, len) => Math.max(v[a] - s[a], Math.min(v[a] + len - 1 - s[a], d));
+  for (const s of numbered(items, v)) if (s.n) { dx = hold(dx, s, 'x', v.w); dy = hold(dy, s, 'y', v.h); }
+  return [dx, dy];
+}
 let effectsKey, tableKey;
 function renderLayers() {
   const v = viewport(), fx = shapes.filter(s => s.type === 'effect');
@@ -541,14 +551,12 @@ $('describe').onclick = () => { if (!gesture && shapes[cur]?.type === 'number') 
 $('legendToggle').onclick = () => {
   if (gesture) return;
   legend = legend ? false : $('legendColor').value;
-  if (shapes.some(s => s.type === 'number')) commit();
-  else render();
+  commit();
 };
 $('legendColor').onchange = ({ target }) => {
   if (gesture || !legend) return;
   legend = target.value;
-  if (shapes.some(s => s.type === 'number')) commit();
-  else render();
+  commit();
 };
 $('copyLegend').onclick = async () => {
   const rows = entries(shapes, viewport()), at = state();
@@ -639,7 +647,7 @@ function render() {
 }
 // Each history step is [shapes, crop, optional legend background].
 function commit() {
-  const j = JSON.stringify(legend ? [shapes, crop, legend] : [shapes, crop]);
+  const j = JSON.stringify(legend && hasNumbers() ? [shapes, crop, legend] : [shapes, crop]);
   if (j !== hist[step]) {
     hist.length = ++step;
     hist.push(j);
@@ -649,7 +657,7 @@ function commit() {
 function go(d) {
   if (cutting || !hist[step + d]) return; // an applied crop still encoding: its commit would cut the history from the undone step
   step += d;
-  [shapes, crop, legend = false] = JSON.parse(hist[step]);
+  [shapes, crop, legend = !hasNumbers() && legend] = JSON.parse(hist[step]); // a step without numbers says nothing about the legend
   selectIds([]);
   showCrop(); // every crop in the history was applied here, so its image is in crops
   render();
@@ -661,8 +669,8 @@ function remove() {
   selectIds([]);
   commit();
 }
-// No browser menu (Back, Reload, Save as…); the text editor keeps its cut/copy/paste menu.
-oncontextmenu = e => e.target === edit || e.target.closest('#ocrDialog, #legend input') || e.preventDefault();
+// No browser menu (Back, Reload, Save as…); text fields keep their cut/copy/paste menu.
+oncontextmenu = e => e.target.closest('textarea, input:not([type])') || e.preventDefault();
 // A press must not blur an open text editor: finishEdit would delete an empty new text before the click lands.
 // Sliders keep theirs: without it they can't be dragged.
 $('tools').onmousedown = $('props').onmousedown = $('zoombar').onmousedown = $('savemenu').onmousedown = $('fillmenu').onmousedown = $('seemenu').onmousedown = $('status').onmousedown = e => e.target?.type === 'color' || e.target?.type === 'range' || e.preventDefault();
@@ -947,13 +955,14 @@ function markDown(e) {
       stage.onpointerup = () => { stage.onpointerup = null; shapes[hi].type === 'number' ? describe(hi) : startEdit(hi); };
       return;
     }
-    const from = selected().map(j => [j, shapes[j]]);
+    const from = selected().map(j => [j, shapes[j]]), held = from.map(([, s]) => s);
     let moving = false;
     stage.onpointermove = ev => {
       const [x, y] = atInk(ev), dx = x - p0[0], dy = y - p0[1];
       if (!moving && Math.max(Math.abs(dx), Math.abs(dy)) < 3 * k) return;
       moving = true;
-      for (const [j, s] of from) shapes[j] = move(s, dx, dy);
+      const by = bounded(held, dx, dy);
+      for (const [j, s] of from) shapes[j] = move(s, ...by);
       render();
     };
     stage.onpointerup = () => {
@@ -981,7 +990,11 @@ function markDown(e) {
       if (ev.shiftKey) s.pts = [p0, snap(p0, p)];
       else if (Math.hypot(p[0] - q[0], p[1] - q[1]) >= 2 * k) s.pts.push(p);
       return s;
-    } : tool === 'number' ? (ev, dx, dy, p) => Math.hypot(dx, dy) < 3 * k ? from : { ...from, x: p[0], y: p[1], tip: p0 }
+    } : tool === 'number' ? (ev, dx, dy, p) => {
+      if (Math.hypot(dx, dy) < 3 * k) return from;
+      const [mx, my] = bounded([from], dx, dy);
+      return { ...from, x: p0[0] + mx, y: p0[1] + my, tip: p0 };
+    }
       : tool === 'line' || tool === 'arrow' ? (ev, dx, dy, p) => ({ ...from, pts: [p0, ev.shiftKey ? snap(p0, p) : p] })
       : tool === 'callout' ? (ev, dx, dy, p) => ({ ...from, x: p[0], y: p[1] })
       : (ev, dx, dy) => {
@@ -1037,9 +1050,9 @@ let nudge;
 addEventListener('keyup', () => { nudge = null; });
 addEventListener('blur', () => { nudge = null; });
 onkeydown = e => {
+  if (isReload(e)) return e.preventDefault(); // first: a dialog or a legend field must not let it through
   if (e.target?.closest?.('dialog')) return;
   if (e.target?.parentElement?.id === 'legend') {
-    if (isReload(e)) return e.preventDefault();
     if (!(e.ctrlKey || e.metaKey) || !['s', 'p'].includes(e.key.toLowerCase())) return;
     e.target.blur();
   }
@@ -1055,7 +1068,6 @@ onkeydown = e => {
     e.preventDefault();
     return e.repeat || run('save'); // a held Ctrl+S would queue a second Save dialog
   }
-  if (isReload(e)) return e.preventDefault();
   if (gesture) return;
   if (e.key === 'Escape' && document.querySelector(':popover-open')) return; // the Save menu closes itself; this Esc is spent
   if (cropping()) {
@@ -1092,7 +1104,8 @@ onkeydown = e => {
       const [dx, dy] = arrows[e.key], d = e.shiftKey ? 10 : 1;
       const key = [e.key, d, ...ids].join(',');
       if (e.repeat && nudge?.key === key && nudge.state === state()) step--;
-      for (const j of ids) shapes[j] = move(shapes[j], dx * d, dy * d);
+      const by = bounded(ids.map(j => shapes[j]), dx * d, dy * d);
+      for (const j of ids) shapes[j] = move(shapes[j], ...by);
       commit();
       nudge = { key, state: state() };
       return;

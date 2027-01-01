@@ -64,8 +64,9 @@ export function legendCanvas(rows, width, background = '#ffffff', rowLayout) {
   return canvas;
 }
 
-// Mask source pixels before sampling overlapping effects. Round outward to
-// fully cover every touched image pixel, even at fractional zoom levels.
+// Pixelate and Blur tiles, which replace the screenshot under all markup. Redact is drawn with the shapes (markup.js),
+// but its area is masked here before sampling, so an overlapping blur can't pick up what it hides. Round outward to
+// cover every touched image pixel.
 export function effects(source, shapes, view) {
   const regions = [];
   for (const s of shapes) {
@@ -76,48 +77,43 @@ export function effects(source, shapes, view) {
   }
   const masks = regions.filter(r => r.mode === 'redact');
   const tiles = [];
-  for (const r of regions) {
-    const { x, y, w, h, mode, strength } = r;
+  for (const { x, y, w, h, mode, strength } of regions) {
+    if (mode === 'redact') continue;
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
-    if (mode === 'redact') {
-      ctx.fillStyle = r.c;
-      ctx.fillRect(0, 0, w, h);
-    } else {
-      ctx.fillStyle = 'white';
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(source, x, y, w, h, 0, 0, w, h);
-      for (const m of masks) {
-        ctx.fillStyle = m.c;
-        ctx.fillRect(m.x - x, m.y - y, m.w, m.h);
-      }
-      if (mode === 'pixelate') {
-        const small = new OffscreenCanvas(Math.ceil(w / strength), Math.ceil(h / strength));
-        const down = small.getContext('2d');
-        down.imageSmoothingQuality = 'high';
-        down.drawImage(canvas, 0, 0, small.width, small.height);
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(small, 0, 0, w, h);
-      } else {
-        // Canvas blur samples transparent pixels outside its source. Extend
-        // the already-masked edge pixels through the filter's whole radius.
-        const p = Math.ceil(4 * strength);
-        const tile = new OffscreenCanvas(w + 2 * p, h + 2 * p);
-        const padded = tile.getContext('2d');
-        padded.imageSmoothingEnabled = false;
-        const strips = n => [[0, 1, 0, p], [0, n, p, n], [n - 1, 1, p + n, p]];
-        for (const [sx, sw, dx, dw] of strips(w)) {
-          for (const [sy, sh, dy, dh] of strips(h)) {
-            padded.drawImage(canvas, sx, sy, sw, sh, dx, dy, dw, dh);
-          }
-        }
-        ctx.filter = 'blur(' + strength + 'px)';
-        ctx.drawImage(tile, -p, -p);
-      }
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(source, x, y, w, h, 0, 0, w, h);
+    for (const m of masks) {
+      ctx.fillStyle = m.c;
+      ctx.fillRect(m.x - x, m.y - y, m.w, m.h);
     }
-    tiles.push({ canvas, x, y, mask: mode === 'redact' });
+    if (mode === 'pixelate') {
+      const small = new OffscreenCanvas(Math.ceil(w / strength), Math.ceil(h / strength));
+      const down = small.getContext('2d');
+      down.imageSmoothingQuality = 'high';
+      down.drawImage(canvas, 0, 0, small.width, small.height);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(small, 0, 0, w, h);
+    } else {
+      // Canvas blur samples transparent pixels outside its source. Extend
+      // the already-masked edge pixels through the filter's whole radius.
+      const p = Math.ceil(4 * strength);
+      const tile = new OffscreenCanvas(w + 2 * p, h + 2 * p);
+      const padded = tile.getContext('2d');
+      padded.imageSmoothingEnabled = false;
+      const strips = n => [[0, 1, 0, p], [0, n, p, n], [n - 1, 1, p + n, p]];
+      for (const [sx, sw, dx, dw] of strips(w)) {
+        for (const [sy, sh, dy, dh] of strips(h)) {
+          padded.drawImage(canvas, sx, sy, sw, sh, dx, dy, dw, dh);
+        }
+      }
+      ctx.filter = 'blur(' + strength + 'px)';
+      ctx.drawImage(tile, -p, -p);
+    }
+    tiles.push({ canvas, x, y });
   }
-  return tiles.sort((a, b) => a.mask - b.mask);
+  return tiles;
 }

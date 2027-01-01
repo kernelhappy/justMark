@@ -80,7 +80,8 @@ to trace a report of overwritten clipboards; remove once settled.
 ## Architecture
 
 - **Tauri 2, vanilla HTML/JS, no bundler.** `withGlobalTauri` → `window.__TAURI__.core.invoke`.
-  Frontend is `src/` (served as `frontendDist`); Rust is `src-tauri/src/main.rs` (single file).
+  Frontend is `src/` (served as `frontendDist`); Rust is `src-tauri/src/main.rs`, plus `ocr.rs` and
+  `ocr/table.rs` for Extract text.
 - **Option B lifecycle**: no window exists while idle — only the Rust event loop + tray + watcher.
   Each snip creates a WebView2 window; when the last closes, WebView2's processes exit. Option A
   (pre-loaded hidden window, ~100 MB idle, near-instant) is the fallback if B feels laggy.
@@ -94,22 +95,24 @@ to trace a report of overwritten clipboards; remove once settled.
     (`rfd`, parented to the editor), suggests `<image stem>.<ext>`, writes `<name>.part` then renames.
     Returns the file name or null on cancel.
   - `close` → destroy the window.
+  - `extract_text` → body = PNG of the selection, header `mode` ∈ text|table; returns plain lines or TSV (see Extract text).
   - `dirty(d)` → this editor has unsaved work (see Settings). `clip` → body = PNG then CF_DIB, header
     `png` = the PNG's length; false when a newer copy happened (see Settings).
   - Settings window: `settings` → [settings, hotkey registered, Start at login on, app version]; `set_settings(s)` (also writes or
     removes the right-click verb when `contextMenu` changes) →
     hotkey registered; `login` → flips Start at login, returns the real state.
   - Page name: the URL hash carries the image stem (percent-encoded), used for `document.title`.
-- **Editor = JustSave's** (`markup.js`, `pdf.js` unchanged; `editor.js`/`index.html` from
-  `result.js`/`result.html` at JustSave `5cece1b`). Shapes: highlighter, pen, line, arrow, rect, ellipse,
-  cloud, polyline/polygon, text, callout (see Editor features); markup is burned into every export, so opaque markup covers; crop; zoom; Save (PNG/JPG/PDF),
+- **Editor = JustSave's** (`pdf.js` unchanged; `markup.js`, `editor.js`/`index.html` from
+  `result.js`/`result.html` at JustSave `5cece1b`, since extended). JustMark's own modules: `selection.js` (groups, align,
+  duplicate), `layers.js` (legend table, Pixelate/Blur), `ocr.js` (Extract text dialog). Shapes: highlighter, pen, line, arrow, rect, ellipse,
+  cloud, polyline/polygon, text, callout, number, effect (see Editor features); markup is burned into every export, so opaque markup covers; crop; zoom; Save (PNG/JPG/PDF),
   Copy (PNG, `navigator.clipboard.write`), Print (`print()` of the burned-in PNG). JustMark-only
   changes: capture comes from `invoke('shot')` (JPEG normalized to PNG at load), always in markup
   (JustSave's Markup toggle is gone), Ctrl+S/Ctrl+C, Esc-to-close, no browser context menu (except in
   the text editor), and the UI below.
 - **UI layout** (redesign 2026-10-12, `index.html` only; no framework, no icon font — inline SVG sprite):
   - *Top bar*: tool segment (each tool has a one-letter key in `data-key`, which is also the binding:
-    V H P L A R E C G T B; X = Crop) · Crop · Undo / Redo · Copy · Save split button. Save's
+    V H P L A R E C G T O N M B; X = Crop) · Crop · Undo / Redo · Copy · Save split button. Save's
     label shows the format Ctrl+S will write; its ▾ opens a popover (Format, Quality for JPG/PDF, Print).
   - *Style dock* (floating, bottom center): only what applies to the selected shape, else the current
     tool (`KINDS` in editor.js → `#props[data-k]`); hidden for Select with nothing selected. While
@@ -163,9 +166,9 @@ So mouse-up → editor visible ≈ 0.6–0.8 s. Regressions past ~1 s or idle pa
   toggles it; ▾ opens an Opacity slider, 10–90% in 10% steps, default 40% (the highlighter's). Moving the slider
   turns See-through on. The whole shape is drawn at that opacity, as a group so a stroke over its own fill
   doesn't double. Opacity is part of the tool's style. A drag on either slider (opacity, density) is one undo step.
-- **Covering, not redaction:** every export is flattened, so any opaque markup covers what's under it
+- **Covering:** every export is flattened, so any opaque markup covers what's under it
   for good. See-through shapes and patterns don't. Fill's tooltip says "covers what's under it in every
-  export" instead of naming black boxes.
+  export" instead of naming black boxes; the tool for hiding content is Obscure's Redact.
 - **Color targets** (built): a Line · Fill · Text segmented picker before the one swatch row; swatches set the
   chosen target and the picker shows each target's color. Callout: line (border + tail), fill (box,
   today #fff), text (today #111). Text: text + optional background fill. Rect, ellipse, cloud, polygon (not a polyline):
@@ -173,6 +176,32 @@ So mouse-up → editor visible ≈ 0.6–0.8 s. Regressions past ~1 s or idle pa
 - **Re-croppable crop** (built): a crop is a view of the original capture, never destructive. Crop again shows
   the whole original with the current crop as the box; the crop bar is Reset (whole capture) · Cancel ·
   Apply; each applied crop is one undo step. The Undo crop button goes.
+
+## Selection, numbers, Obscure, Extract text (built by Codex 2026-12-30; decisions marked)
+
+- **Ctrl+C** (decided 2026-12-30): with Select active and shapes selected it copies those shapes, for Ctrl+V in the same
+  window; the Windows clipboard is left alone. With nothing selected, or right after drawing (still in the drawing
+  tool), it copies the image. To get the image with shapes selected: the Copy button, or leaving the window with Auto
+  copy on. Ctrl+X cuts shapes. Each paste lands 10 image px further down and right.
+- **Multi-select**: Shift+click, a box around whole shapes, Ctrl+A. Drag or arrow keys move the selection (1 image px,
+  Shift 10; a held key is one undo step). Ctrl+G / Ctrl+Shift+G group and ungroup; a group selects and moves as one.
+  Align and distribute act on the members of a single selected group, otherwise on whole groups and shapes.
+- **Number (N)**: click places a numbered circle, a drag adds a leader from the pressed point. Numbers follow creation
+  order and count only markers centered inside the crop. Moving, pasting or drawing one stops at the image edge
+  (2026-12-30): outside it a marker isn't drawn and couldn't be clicked again. Description: double-click, or type in
+  the legend.
+- **Legend**: an optional table under the image in Copy, Save and Print, listing the visible numbers. Its color is in the
+  undo history only while there is a number, so an empty legend never counts as unsaved work. Copy list copies it as text.
+- **Obscure (M)**: *Redact* is an opaque box drawn in shape order on whole pixels (decided 2026-12-30): it covers the
+  screenshot and all markup drawn before it; later markup stays on top. *Pixelate* and *Blur* change only the
+  screenshot, under all markup, and are not for confidential content; they never sample pixels a Redact hides.
+- **Extract text (O, experimental)**: Windows OCR (`Windows.Media.Ocr`), local and on demand, on the flattened selection, so
+  redacted pixels never reach it. Text is copied at once; a table opens for review first. Formula-like cells get a
+  leading apostrophe, signed amounts (`-1,234.50`, `-$5.00`) don't. Copied text or legend lists aren't overwritten by
+  Auto copy until the markup changes. Microsoft supports this API only for MSIX-packaged apps; it works unpackaged on
+  the dev box and is unproven elsewhere.
+- **Dialogs** (`#description`, `#ocrDialog`): F5/Ctrl+R stay blocked in them, and only text fields get the browser's
+  right-click menu (elsewhere it offers Refresh, which wipes the markup).
 
 ## Explorer right-click (decided and built 2026-10-13)
 
@@ -193,7 +222,8 @@ Bump `version` in `tauri.conf.json` and `Cargo.toml`, commit, push, run `release
 `justMark_X.Y.Z_x64-portable.zip` (exe + `LICENSE`) in `dist/X.Y.Z/` (gitignored; older versions are kept; `target/`
 is only cargo's cache). The installer's finish page offers "Create desktop shortcut", unticked by default
 (`hooks.nsh`; a silent first install still makes one, Tauri's behavior). Then `gh release create vX.Y.Z dist/X.Y.Z/*-setup.exe dist/X.Y.Z/*-portable.zip`. Both unsigned (README explains SmartScreen and recommends
-building from source). 0.8.0 = first public release (2026-10-18).
+building from source). 0.8.0 = first public release (2026-10-18); 0.8.1 was not
+published; 0.9.0 (2027-01-01) adds groups, numbers and legend, Obscure, Extract text.
 
 ## Non-goals
 

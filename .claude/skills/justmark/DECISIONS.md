@@ -111,3 +111,8 @@
   anything else that ends it, leave it open), and markup.js already drew `open`, so markup.js stays byte-identical
   with JustSave's. No "close it later" control (user: no; redraw it instead). No arrowheads on polylines (out of
   scope). A polyline needs 2 points, a polygon 3.
+- **2026-12-30 — Ctrl+C with shapes selected copies the shapes, not the image.** User: fine, the Copy button or leaving
+  the window (Auto copy) gets the image. With nothing selected it copies the image. Rejected: copying both (it would
+  replace the Windows clipboard each time), Ctrl+D to duplicate.
+- **2026-12-30 — Redact covers everything drawn before it**, like a filled box, not just the screenshot (user). It is
+  drawn with the shapes; Pixelate and Blur stay under all markup.

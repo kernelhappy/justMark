@@ -57,9 +57,10 @@ Uninstall from Settings > Apps.
   first if there's markup you haven't saved or copied.
 - Each tool remembers its own style: line, fill and text colors, weight, fill pattern, see-through opacity.
 - Fills come solid or in patterns (hatches, grid, halftones, brick, checkerboard…) with a density slider.
+- **Cloud (C)**: drag for a box cloud, or click points for a free shape (the first point closes it, double-click or Enter ends it open).
 - Crop is never destructive: crop again to see the whole capture and adjust, or Reset.
 - **Number (N)** places a numbered circle. Drag from a point to the circle to add a leader. Double-click a number or choose **Description** to edit its label. Turn on **Legend** to include a table below the screenshot in Copy, Save and Print. Click a legend description to type directly in the table. Enter saves, Tab advances and Esc cancels. The color swatch beside **Legend** changes the background and the text automatically switches between black and white. **Copy list** copies plain text separately. Only markers centered inside the crop are numbered, in creation order.
-- **Obscure (M)** offers Redact, Pixelate and Blur. Choose the mode before dragging a rectangle. To change an existing region's mode, use **Select (V)** first. Effects apply to the screenshot beneath the annotations.
+- **Obscure (M)** offers Redact, Pixelate and Blur. Choose the mode before dragging a rectangle. To change an existing region's mode, use **Select (V)** first. Redact covers the screenshot and any markup drawn before it. Markup drawn after it stays on top. Pixelate and Blur change only the screenshot.
 - Use **Redact** for confidential content. Blur and pixelation can leave details recognizable. Copy, Save and **Ctrl+P** flatten the result. Browser-menu printing hides the live editor. The original Windows screenshot and any earlier clipboard copies may still contain the original information.
 
 ### Extract text and tables (experimental)
@@ -76,7 +77,9 @@ Recognition runs locally on demand using the Windows profile language. Only the 
 
 - **Open with** justMark, or **right-click an image > justMark** in Explorer (Windows 11: under Show more options).
   Works for png, jpg, bmp, gif and webp.
-- **Shift+Alt+S** reopens the most recent snip.
+- **Shift+Alt+S**, or a left-click on the tray icon, opens the image on the clipboard if something was copied since the last snip,
+  else the most recent snip.
+- **Mark up clipboard** in the tray menu opens an image you copied in another app.
 
 ## Settings
 
@@ -85,7 +88,7 @@ Right-click the tray icon > **Settings…**. Changes apply at once.
 | Setting | Default | |
 |---|---|---|
 | Auto open on snip | on | Off: snips just land in the folder. |
-| Open latest snip | Shift+Alt+S | Global hotkey; record another, or clear it. |
+| Open latest image | Shift+Alt+S | Global hotkey; record another, or clear it. |
 | New snip opens a new window | on | Off: the snip goes into the last-used editor unless it has unsaved markup. |
 | Max windows | 5 | One more closes the oldest, preferring one without unsaved markup. |
 | Auto copy on focus loss | off | Leaving an editor with unsaved markup copies it. |
@@ -120,8 +123,8 @@ Tests: `node test.mjs` (editor) and `cargo test` in `src-tauri` (Rust side).
 
 ## How it's built
 
-Tauri 2 with a vanilla HTML/JS editor, no bundler, no framework. The Rust side (`src-tauri/src/main.rs`) owns
-the tray, the folder watcher, windows and file I/O; the editor (`src/`) is an SVG markup editor shared with
+Tauri 2 with a vanilla HTML/JS editor, no bundler, no framework. The Rust side (`src-tauri/src/`) owns
+the tray, the folder watcher, windows, file I/O and Windows OCR; the editor (`src/`) is an SVG markup editor shared with
 JustSave. Each snip gets its own window, and when the last one closes, WebView2's processes exit, which is why idle
 memory stays tiny.
 

@@ -5,6 +5,8 @@
 //   (missing: c); dn: pattern density
 // { type: 'poly', c, w, fill, fc, pts, open, cloud }  open: still being drawn (no fill, not closed); cloud: scalloped edges
 // { type: 'text', c, fc, size, x, y, text, em }  em: the widest line's width per unit of size; fc: background, null = none
+// { type: 'effect', mode: 'redact'|'pixelate'|'blur', strength, c, l, t, r, b }  c: the redaction's color
+// { type: 'number', c, w, size, x, y, description, tip }  x, y: its center; tip: the leader's end, if any
 // { type: 'callout', c, w, size, fc, tc, x, y, text, em, tip: [x, y] }  fc: box (missing: white, null: none), tc: text (missing: #111)
 export const LH = 1.25, PAD = 0.4; // line height and callout padding, in font sizes
 const NO = { l: -Infinity, t: -Infinity, r: Infinity, b: Infinity };
@@ -140,7 +142,13 @@ function draw(s, pad = 0, dpr = 1, i = 0) {
   const text = (x, y, fill) => `<text font-family="system-ui, sans-serif" font-weight="600" font-size="${f(s.size)}" fill="${fill}" dominant-baseline="central" style="white-space:pre">` +
     s.text.split('\n').map((t, i) => `<tspan x="${f(x)}" y="${f(y + s.size * (i + 0.5) * LH)}">${esc(t)}</tspan>`).join('') + '</text>';
   switch (s.type) {
-    case 'effect': return pad ? '<path d="' + rectD(s) + '" fill="black"/>' : '';
+    // Redact covers what was drawn before it, like a filled box; whole pixels, so no edge blends with what's under it.
+    // Pixelate and Blur change the screenshot itself (see layers.js), so here they are only a hit area.
+    case 'effect': {
+      if (!pad && s.mode !== 'redact') return '';
+      const d = { l: Math.floor(s.l), t: Math.floor(s.t), r: Math.ceil(s.r), b: Math.ceil(s.b) };
+      return `<path d="${rectD(d)}" fill="${c}"/>`;
+    }
     case 'number': {
       const { x, y, size, n } = s;
       if (!n) return '';

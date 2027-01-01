@@ -89,6 +89,7 @@ for (const [active, ends] of [['edit', false], ['body', true]]) {
 // Style per tool, remembered in localStorage (screen px): restyling a selected shape sets its tool's style, not the others'.
 const SRC = (await import('node:fs')).readFileSync('./src/editor.js', 'utf8');
 const SEL_SRC = SRC.slice(SRC.indexOf('let many ='), SRC.indexOf('function outline'));
+const BOUND_SRC = SRC.match(/function bounded\([\s\S]*?\n\}/)[0]; // keeps numbers inside the image when moved
 const KEY_SRC = SEL_SRC + 'const shapes = [], swapping = false, cutting = false; ' + SRC.match(/const arrows = .*/)[0];
 const STYLE_SRC = SRC.match(/const RED = [\s\S]*?\nconst styleNow = .*/)[0]; // styles, color targets, styleNow
 // The toolbar's click handler with the style code, over fake storage; returns { click(dataset), get() }.
@@ -572,7 +573,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   const stage = {}, shapes = [{ type: 'rect', l: 0, t: 0, r: 50, b: 50 }];
   const hit = { dataset: { i: '0' } };
   const md = new Function('stage', 'shapes', 'move', 'resize', 'snap', 'bounds', `let cur = null, tool = 'select', lastDown = 0, upd; const shot = { naturalWidth: 100, clientWidth: 100 };
-    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${SEL_SRC} ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(stage, shapes, move, resize, snap, bounds);
+    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y], numbered = a => a, viewport = () => ({}); ${BOUND_SRC} ${SEL_SRC} ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(stage, shapes, move, resize, snap, bounds);
   md({ x: 10, y: 10, timeStamp: 0, target: { closest: s => s === '#pick' ? null : hit } });
   stage.onpointermove({ x: 11, y: 10 });
   assert.strictEqual(shapes[0].l, 0, '1px jitter moved the selected shape');
@@ -581,7 +582,7 @@ for (const a of JSON.parse((await import('node:fs')).readFileSync('./src-tauri/t
   // Cloud tool: a drag makes the box cloud; a click hands over to the polygon placer for a free-form cloud.
   const st = {}, sh = [], clicks = [], none = { closest: () => null };
   const cd = new Function('stage', 'shapes', 'bounds', 'polyClick', 'newShape', `let cur = null, tool = 'cloud', poly = null, lastDown = 0, upd; const shot = { naturalWidth: 100, clientWidth: 100 };
-    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y]; ${SEL_SRC} ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(
+    const render = () => {}, commit = () => {}, atInk = e => [e.x, e.y], numbered = a => a, viewport = () => ({}); ${BOUND_SRC} ${SEL_SRC} ${src.match(/function markDown\(e\) \{[\s\S]*?\n\}/)[0]} return markDown;`)(
     st, sh, bounds, e => clicks.push(e.x), p => ({ type: 'cloud', l: p[0], t: p[1], r: p[0], b: p[1] }));
   cd({ x: 10, y: 10, timeStamp: 0, target: none }); st.onpointerup();
   assert.deepStrictEqual([sh.length, clicks], [0, [10]], 'a Cloud click did not start a free-form cloud');
@@ -976,7 +977,7 @@ import { units, arrange, duplicate } from './src/selection.js';
   assert.equal(units([call])[0].b, call.tip[1]);
 }
 import { entries, effects } from './src/layers.js';
-import { contrast } from './src/markup.js';
+import { contrast, numbered } from './src/markup.js';
 {
   const marker = { type: 'number', x: 20, y: 30, size: 12, w: 2, c: '#ffffff', description: 'private label' };
   const other = { ...marker, x: 120, tip: [80, 30], description: 'second' };
@@ -993,15 +994,25 @@ import { contrast } from './src/markup.js';
   assert.match(toSvg(shapes, crop), />1<\/text>/);
   assert.equal(shapes[1].n, undefined);
   const mask = { type: 'effect', mode: 'redact', c: '#000000', l: 70, t: 2.8, r: 90.1, b: 12.3 };
-  assert.deepStrictEqual(effects(null, [mask], { ...crop, x: 100 }), []);
-  const fills = [];
+  // Redact is drawn in shape order on whole pixels, so it covers earlier markup and later markup stays on top.
+  const hl = { type: 'hl', c: '#fdd835', w: 4, pts: [[70, 5], [90, 5]] }, box = '<path d="M70 2H91V13H70Z" fill="#000000"/>';
+  const order = list => [toSvg(list, full).indexOf('#fdd835'), toSvg(list, full).indexOf(box)];
+  const [under, over] = order([hl, mask]);
+  assert.ok(under >= 0 && over > under, 'Redact did not cover the markup drawn before it');
+  const [top, below] = order([mask, hl]);
+  assert.ok(below >= 0 && top > below, 'markup drawn after a Redact is not on top of it');
+  assert.ok(!toSvg([{ ...mask, mode: 'blur' }], full).includes('<path'), 'a blur was drawn as a box');
+  assert.deepStrictEqual(effects(null, [{ ...mask, mode: 'blur' }], { ...crop, x: 100 }), []);
+  // A pixelate over a redaction samples the mask, not the pixels it hides.
+  const log = [], context = () => ({ set fillStyle(v) { log.push(v); }, fillRect: (...a) => log.push(a), drawImage: () => log.push('image') });
   const oldDocument = globalThis.document;
   try {
-    globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect: (...args) => fills.push(args) }) }) };
-    const [tile] = effects(null, [mask], crop);
-    assert.deepStrictEqual([tile.x, tile.y, tile.mask], [0, 2, true]);
-    assert.deepStrictEqual(fills, [[0, 0, 16, 11]]);
-  } finally { globalThis.document = oldDocument; }
+    globalThis.document = { createElement: () => ({ getContext: context }) };
+    globalThis.OffscreenCanvas = class { getContext() { return context(); } };
+    const tiles = effects(null, [{ ...mask, mode: 'pixelate', strength: 4 }, mask], crop);
+    assert.deepStrictEqual(tiles.map(t => [t.x, t.y]), [[0, 2]]);
+    assert.deepStrictEqual(log, ['white', [0, 0, 16, 11], 'image', '#000000', [0, 0, 16, 11], 'image', 'image']);
+  } finally { globalThis.document = oldDocument; delete globalThis.OffscreenCanvas; }
   const html = (await import('node:fs')).readFileSync('./src/index.html', 'utf8');
   assert.match(html, /@media print[\s\S]*#stage, #legend, #description \{ display: none !important/);
 }
@@ -1010,8 +1021,88 @@ import { regionFor, spreadsheetCell } from './src/ocr.js';
   assert.deepStrictEqual(regionFor([80.1, 60.8], [5.4, 4.8], 100, 100), { l: 5, t: 4, w: 76, h: 57, scale: 2 });
   assert.deepStrictEqual(regionFor([-10, -2], [2020, 1200], 1920, 1080), { l: 0, t: 0, w: 1920, h: 1080, scale: 1 });
   assert.equal(regionFor([4, 4], [4, 4], 100, 100), null);
-  for (const text of ['-1.50', '0', '12%', '', '$45.00']) assert.equal(spreadsheetCell(text), text);
-  for (const text of ['=1+1', ' @A1', '+SUM(A1)', '-1+2']) assert.equal(spreadsheetCell(text), "'" + text);
+  for (const text of ['-1.50', '0', '12%', '', '$45.00', '-1,234.50', '-$5.00', '-€1.234,50', '+1,000', '-.5']) assert.equal(spreadsheetCell(text), text);
+  for (const text of ['=1+1', ' @A1', '+SUM(A1)', '-1+2', '-A1', '-$A$1', '- item', '=-5']) assert.equal(spreadsheetCell(text), "'" + text);
   assert.equal(spreadsheetCell('a\tb\nc'), 'a b c');
+}
+// Exports burn in Pixelate/Blur, Redact and the legend: a hidden area that isn't drawn would leak without a sign.
+{
+  const src = SRC.match(/async function encode[\s\S]*?\n}\n/)[0], number = { type: 'number', x: 5, y: 5, size: 4, w: 2, c: '#e53935', description: 'one' };
+  const redact = { type: 'effect', mode: 'redact', c: '#000000', l: 2, t: 2, r: 8, b: 8 };
+  for (const region of [undefined, { l: 1, t: 1, w: 8, h: 8, scale: 1 }]) {
+    const log = [];
+    let svg, size;
+    class OffscreenCanvas { constructor(w, h) { size = [w, h]; } getContext() { return { fillRect() {}, translate() {}, drawImage: (what, x, y) => log.push([what.id, x, y]) }; } convertToBlob() { return {}; } }
+    const encode = new Function('png', 'off', 'shapes', 'opts', 'createImageBitmap', 'OffscreenCanvas', 'toSvg', 'effects', 'entries', 'legendCanvas', 'Image', 'Blob', 'URL',
+      `const legend = '#ffffff', dpr = 1; ${src} return encode;`)(
+      {}, { x: 0, y: 0 }, [redact, number], { quality: { value: '0.9' } }, async () => ({ id: 'shot', width: 10, height: 10 }), OffscreenCanvas, toSvg,
+      () => [{ canvas: { id: 'blur' }, x: 3, y: 4 }], entries, rows => ({ id: 'legend ' + rows.map(r => r.description), height: 7 }),
+      class { id = 'markup'; async decode() {} }, class { constructor([text]) { svg = text; } }, { createObjectURL() {}, revokeObjectURL() {} });
+    await encode('png', region);
+    assert.deepStrictEqual(log, [['shot', 0, 0], ...region ? [] : [['legend one', 0, 10]], ['blur', 3, 4], ['markup', 0, 0]]);
+    assert.deepStrictEqual(size, region ? [8, 8] : [10, 17]);
+    assert.ok(svg.includes('<path d="M2 2H8V8H2Z" fill="#000000"/>'), 'an export left the redaction out');
+  }
+}
+// Select's commands on real history: delete, paste, the legend's part in a step, and numbers held inside the image.
+{
+  const m = re => SRC.match(re)[0];
+  const make = () => new Function('units', 'duplicate', 'move', 'numbered', `
+    let shapes = [], crop = null, cur = null, tool = 'select', step = 0, hist = ['[[],null]'], cutting = false;
+    const status = {}, stage = { dataset: {} }, off = { x: 0, y: 0 }, shot = { naturalWidth: 100, naturalHeight: 80 }, render = () => {}, showCrop = render;
+    ${SEL_SRC} ${m(/const viewport = .*/)} ${BOUND_SRC} ${m(/const state = .*/)} ${m(/function copyObjects\([\s\S]*?\n\}/)} ${m(/function pasteObjects\([\s\S]*?\n\}/)}
+    ${m(/function commit\(\) \{[\s\S]*?\n\}/)} ${m(/function go\(d\) \{[\s\S]*?\n\}/)} ${m(/function remove\(\) \{[\s\S]*?\n\}/)}
+    return { add: s => { shapes.push(s); commit(); }, select: selectIds, copyObjects, pasteObjects, remove, go, state, commit, bounded, setLegend: v => { legend = v; commit(); }, get: () => ({ shapes, step, legend, picked: selected() }) };`)(units, duplicate, move, numbered);
+  const rect = l => ({ type: 'rect', l, t: 0, r: l + 5, b: 5 }), number = (x, y = 40) => ({ type: 'number', x, y, size: 8, description: '' });
+  const e = make();
+  for (const l of [0, 20, 40]) e.add(rect(l));
+  e.select([0, 2]);
+  e.remove();
+  assert.deepStrictEqual(e.get().shapes.map(s => s.l), [20], 'Delete removed the wrong shapes');
+  e.go(-1);
+  assert.deepStrictEqual(e.get().shapes.map(s => s.l), [0, 20, 40], 'Undo did not bring deleted shapes back');
+  e.select([1]);
+  e.copyObjects();
+  const before = e.get().step;
+  e.pasteObjects();
+  e.pasteObjects();
+  assert.deepStrictEqual([e.get().shapes.map(s => s.l), e.get().step - before, e.get().picked], [[0, 20, 40, 30, 40], 2, [4]]);
+  assert.ok(e.state().includes('"l":30'), 'a paste is not in the history, so closing would not ask');
+
+  // Adding a number, turning the legend on and deleting the number leaves nothing to save; undo brings both back.
+  const g = make(), clean = g.state();
+  g.add(number(50));
+  g.setLegend('#ffffff');
+  assert.match(g.state(), /,"#ffffff"\]$/);
+  g.select([0]);
+  g.remove();
+  assert.strictEqual(g.state(), clean, 'an empty image with Legend on counted as unsaved');
+  g.go(-1);
+  assert.strictEqual(g.get().legend, '#ffffff');
+  g.go(-1);
+  assert.strictEqual(g.get().legend, false, 'Undo did not turn the legend off');
+
+  // The whole selection stops where its first number would leave the image; other shapes, and hidden numbers, may leave.
+  assert.deepStrictEqual(g.bounded([number(90), rect(0)], 50, -60), [9, -40]);
+  assert.deepStrictEqual(g.bounded([rect(0), number(150)], 200, 5), [200, 5]);
+  const n = make();
+  n.add(number(95, 75));
+  n.select([0]);
+  n.copyObjects();
+  n.pasteObjects();
+  assert.deepStrictEqual(n.get().shapes.map(s => [s.x, s.y]), [[95, 75], [99, 79]], 'a pasted number landed outside the image');
+}
+// Reload keys are swallowed in dialogs and legend fields too, and only text fields get the browser's menu (it has Refresh).
+{
+  const k = new Function('isReload', `let onkeydown; ${KEY_SRC.replace(/const shapes = .*?;/, '')} ${SRC.match(/onkeydown = e => \{[\s\S]*?\n\};/)[0]} return onkeydown;`)(globalThis.isReload);
+  for (const target of [{ closest: s => s === 'dialog' }, { closest: () => null, parentElement: { id: 'legend' } }]) {
+    let stopped = 0;
+    for (const key of [{ key: 'F5' }, { key: 'r', ctrlKey: true }]) k({ ...key, target, preventDefault: () => stopped++ });
+    assert.strictEqual(stopped, 2, 'a reload key got through and would wipe the markup');
+  }
+  const menu = new Function(`let oncontextmenu; ${SRC.match(/oncontextmenu = .*/)[0]} return oncontextmenu;`)();
+  let asked, stopped = 0;
+  menu({ target: { closest: s => { asked = s; return null; } }, preventDefault: () => stopped++ });
+  assert.deepStrictEqual([asked, stopped], ['textarea, input:not([type])', 1]);
 }
 console.log('ok');

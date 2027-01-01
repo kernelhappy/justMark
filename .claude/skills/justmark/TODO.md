@@ -28,5 +28,10 @@
 - [ ] Very large snips: end-marker wait has a 5 s cap; unmeasured for 4K multi-monitor snips.
 - [ ] Default tool is Select (as in JustSave); consider starting on Arrow/Rect if the first drag doing
       nothing feels wrong.
+- [ ] Extract text: try it on a second PC (Microsoft supports the API only for MSIX-packaged apps), and measure idle memory
+      after using it.
+- [ ] `experiments/ocr` (Codex's feasibility probe): keep or delete. The ignored Rust OCR test reads images it generates.
+- [ ] The controls added in 0.9.0 use `title=` instead of the CSS tooltips (`data-tip`), and inline icons instead of the sprite.
+- [ ] Remove the Auto copy trace log (`trace` in main.rs) once the overwritten-clipboard report is settled; it ships in 0.9.0.
 - [x] Real app icon (brand kit, 2026-10-13).
 - [x] NSIS installer built and installed (0.8.0, 2026-10-18); Open with points at the installed exe.
